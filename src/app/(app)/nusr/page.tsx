@@ -23,6 +23,8 @@ import {
   type SaleFilters,
 } from "@/lib/nusr-rules";
 import { requireCapability } from "@/lib/session";
+import { stickersForSale } from "@/lib/sticker-log";
+import { entryLabel } from "@/lib/sticker-log-rules";
 
 import { ListSearch } from "../diagnose/list-search";
 import { Pagination } from "../diagnose/pagination";
@@ -54,11 +56,12 @@ async function Nusr({ searchParams }: { searchParams: PageProps<"/nusr">["search
   const thisYear = shopYear();
   const filters = parseSaleFilters(params, thisYear);
   const columns: TableColumns = params.columns === "all" ? "all" : "key";
-  const [log, years, suggestions, logged] = await Promise.all([
+  const [log, years, suggestions, logged, loggedStickers] = await Promise.all([
     listSales(user.shop.id, filters, { page: parsePage(params.page) }),
     saleYears(user.shop.id),
     saleSuggestions(user.shop.id),
     typeof params.logged === "string" ? getSale(user.shop.id, params.logged) : Promise.resolve(null),
+    typeof params.logged === "string" ? stickersForSale(user.shop.id, params.logged) : Promise.resolve([]),
   ]);
   const extra = { columns: columns === "all" ? "all" : null };
   // The address as it stands, and the list's own path for the search box
@@ -86,7 +89,10 @@ async function Nusr({ searchParams }: { searchParams: PageProps<"/nusr">["search
 
       {logged && (
         <Notice>
-          Logged the sale of {unitLabel(logged)} to {logged.customerName}.{" "}
+          Logged the sale of {unitLabel(logged)} to {logged.customerName}
+          {loggedStickers.length > 0 &&
+            `, with ${loggedStickers.map((entry) => `${entryLabel(entry.plateClass)} ${entry.stickerNumber}`).join(" and ")} on the Sticker & Plate log`}
+          .{" "}
           <Link href="/nusr/new" className="font-medium underline">
             Log another
           </Link>

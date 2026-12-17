@@ -386,6 +386,20 @@
       "when": 1794933660274,
       "tag": "0054_sticker_plate_log_on_hand_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1797538282093,
+      "tag": "0055_sticker_plate_log_sale",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1797538284789,
+      "tag": "0056_sticker_plate_log_sale_grants",
+      "breakpoints": true
     }
   ]
 }

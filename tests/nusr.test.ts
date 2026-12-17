@@ -3,9 +3,10 @@
 // out, totals, filters and the form's values
 // (src/lib/nusr-rules.ts); and the log itself (src/lib/nusr.ts): logging,
 // correcting and removing sales with the Activity log keeping each change,
-// the customer and vehicle on file a sale fills in and adds to, filters and
-// totals, a VIN read against the model list, a customer with sales kept, and
-// nothing reaching another shop.
+// the customer and vehicle on file a sale fills in and adds to, the sticker
+// or plate logged with it on the Sticker & Plate log, filters and totals, a
+// VIN read against the model list, a customer with sales kept, and nothing
+// reaching another shop.
 // Needs DATABASE_URL pointing at a disposable Postgres database; run with
 // `npm test`, which migrates it first.
 import assert from "node:assert/strict";
@@ -15,7 +16,7 @@ import { after, before, describe, test } from "node:test";
 import { and, eq, sql } from "drizzle-orm";
 
 import { systemDb, withShop } from "../src/db";
-import { auditLog, customerVehicles, customers, shops, unitSales, users } from "../src/db/schema";
+import { auditLog, customerVehicles, customers, shops, stickerPlateLog, unitSales, users } from "../src/db/schema";
 import { describeAuditEntry } from "../src/lib/audit-log-rules";
 import { createCustomer, removeCustomer } from "../src/lib/customers";
 import { finishCatalogImport, saveCatalogBatch } from "../src/lib/manual-catalog";
@@ -67,6 +68,8 @@ import {
 import { ADMIN_SECTIONS, allows, can, needsPasswordSession } from "../src/lib/permissions";
 import { ROLES } from "../src/lib/roles";
 import type { CurrentUser } from "../src/lib/session";
+import { addStock, getStickerEntry, getStickerStock, logSticker, stickersForCustomer, stickersForSale } from "../src/lib/sticker-log";
+import { PICK_STICKER_KIND, STICKER_NEEDS_CUSTOMER, checkSaleSticker, nextOfEachKind } from "../src/lib/sticker-log-rules";
 
 // A sale as the form sends it: everything typed, the rest blank.
 function typed(values: Partial<SaleValues>): SaleValues {
@@ -306,6 +309,29 @@ describe("the log's filters and dates", () => {
     assert.ok(needsPasswordSession("sales.log"));
     assert.equal(allows({ role: "manager", bay: { deviceId: "d", deviceName: "Bay 1", sessionId: "s" } }, "sales.log"), false);
     assert.ok(!ADMIN_SECTIONS.some((section) => section.capability === "sales.log"));
+  });
+
+  test("a sticker or plate typed with the sale: none without a number, and what it is", () => {
+    assert.deepEqual(checkSaleSticker(undefined), { sticker: null });
+    // What it is, alone, is kept for the next sale and logs nothing.
+    assert.deepEqual(checkSaleSticker({ stickerNumber: " ", stickerKind: "1" }), { sticker: null });
+    assert.deepEqual(checkSaleSticker({ stickerNumber: " #c1-0042 ", stickerKind: "1" }), { sticker: { stickerNumber: "C1-0042", plateClass: 1 } });
+    assert.deepEqual(checkSaleSticker({ stickerNumber: "t280400", stickerKind: "sticker" }), { sticker: { stickerNumber: "T280400", plateClass: null } });
+    assert.deepEqual(checkSaleSticker({ stickerNumber: "93Y67", stickerKind: "" }), { error: PICK_STICKER_KIND, field: "stickerKind" });
+    assert.deepEqual(checkSaleSticker({ stickerNumber: "93Y67", stickerKind: "3" }), { error: PICK_STICKER_KIND, field: "stickerKind" });
+    assert.deepEqual(checkSaleSticker({ stickerNumber: "x".repeat(41), stickerKind: "2" }), { error: "That sticker or plate number is too long.", field: "stickerNumber" });
+    assert.equal((checkSaleSticker({ stickerNumber: "=1+1", stickerKind: "2" }) as { field: string }).field, "stickerNumber");
+    // The next of each kind on hand, offered on the form.
+    assert.deepEqual(
+      nextOfEachKind([
+        { kind: "sticker", onHand: 4, next: "T280400" },
+        { kind: "1", onHand: 0, next: null },
+        { kind: "2", onHand: 1, next: "93Y80" },
+      ]),
+      { sticker: "T280400", 2: "93Y80" },
+    );
+    // Everyone who logs a sale can log a sticker on the Sticker & Plate log.
+    for (const role of ROLES.filter((role) => can(role, "sales.log"))) assert.ok(can(role, "repair_orders.intake"), role);
   });
 });
 
@@ -603,6 +629,89 @@ describe("the log", () => {
     const fourth = await log(shop, { soldOn: "2026-10-08", customerName: "Unit Four" });
     assert.deepEqual(await markPaid(shop, { ids: [fourth], paidOn: "2026-10-31", comsNumber: "TST\u00003002" }), { marked: 1, skipped: 0 });
     assert.equal((await getSale(shop.shop.id, fourth))?.comsNumber, "TST3002");
+  });
+
+  test("a sticker or plate typed with a sale goes on the Sticker & Plate log for its customer, tied to the sale", async () => {
+    const made = await createCustomer(manager, { name: "Tamsin Okonkwo", phone: "814-555-0170", email: "", addressLine1: "", addressLine2: "", city: "", state: "", postalCode: "", notes: "" });
+    assert.ok("id" in made);
+    const plate = { stickerNumber: "c1-7001", stickerKind: "1" };
+    const result = await logSale(manager, input({ soldOn: "2026-06-01", customerName: "Tamsin Okonkwo", unitModel: "Spmn 570", unitYear: "2026" }, { customerId: made.id, sticker: plate }));
+    assert.ok("id" in result, JSON.stringify(result));
+    assert.deepEqual(result.sticker && { ...result.sticker, id: undefined }, { id: undefined, stickerNumber: "C1-7001", plateClass: 1, fromStock: false });
+    const [entry] = await stickersForSale(manager.shop.id, result.id);
+    assert.deepEqual([entry.stickerNumber, entry.plateClass, entry.customerId, entry.createdBy], ["C1-7001", 1, made.id, "Morgan"]);
+    assert.deepEqual((await stickersForCustomer(manager.shop.id, made.id)).map((each) => each.stickerNumber), ["C1-7001"]);
+    // The Activity log says so, with the sale and with the sticker.
+    const [logged] = await systemDb.select().from(auditLog).where(and(eq(auditLog.targetId, result.id), eq(auditLog.action, "unit_sale.logged")));
+    assert.ok(describeAuditEntry(logged).facts.some((fact) => fact.label === "Onto the Sticker & Plate log" && fact.value === "Class 1 plate C1-7001"));
+    const [stickerEntry] = await systemDb.select().from(auditLog).where(and(eq(auditLog.targetId, entry.id), eq(auditLog.action, "sticker.logged")));
+    assert.deepEqual(stickerEntry.details, { stickerNumber: "C1-7001", plateClass: 1, customerId: made.id, saleId: result.id, from: "NUSR" });
+    assert.deepEqual(describeAuditEntry(stickerEntry).facts, [{ label: "Logged with", value: "a sale in the NUSR" }]);
+
+    // One on hand is handed out with the sale, to a new customer added from it.
+    assert.ok("added" in (await addStock(manager, { kind: "2", from: "93Y80", to: "93Y81" })));
+    const handed = await logSale(manager, input({ soldOn: "2026-06-02", customerName: "Bellweather Farms" }, { addCustomer: "on", sticker: { stickerNumber: "93y80", stickerKind: "2" } }));
+    assert.ok("id" in handed && handed.sticker?.fromStock, JSON.stringify(handed));
+    const [fromStock] = await stickersForSale(manager.shop.id, handed.id);
+    assert.ok(fromStock.receivedAt);
+    assert.equal(fromStock.customerName, "Bellweather Farms");
+    assert.deepEqual(nextOfEachKind(await getStickerStock(manager.shop.id)), { 2: "93Y81" });
+
+    // Refused before anything's saved: no sale, no customer, the box said.
+    const salesBefore = (await systemDb.select().from(unitSales).where(eq(unitSales.shopId, manager.shop.id))).length;
+    const customersBefore = (await systemDb.select().from(customers).where(eq(customers.shopId, manager.shop.id))).length;
+    const refusals: [Partial<SaleInput>, unknown][] = [
+      // Someone else's already.
+      [{ customerId: made.id, sticker: { stickerNumber: "93Y80", stickerKind: "2" } }, { error: "93Y80 is already in the log, as a Class 2 plate for Bellweather Farms.", field: "stickerNumber" }],
+      // On hand as something else.
+      [{ addCustomer: "on", sticker: { stickerNumber: "93Y81", stickerKind: "1" } }, { error: "93Y81 is on hand as a Class 2 plate: pick Class 2 plate.", field: "stickerNumber" }],
+      // Nobody on file to log it for.
+      [{ sticker: { stickerNumber: "T1", stickerKind: "sticker" } }, { error: STICKER_NEEDS_CUSTOMER, field: "stickerNumber" }],
+      [{ addCustomer: "on", sticker: { stickerNumber: "T1", stickerKind: "" } }, { error: PICK_STICKER_KIND, field: "stickerKind" }],
+    ];
+    for (const [extra, refused] of refusals) {
+      assert.deepEqual(await logSale(manager, input({ soldOn: "2026-06-03", customerName: "Not Saved" }, extra)), refused);
+    }
+    assert.equal((await systemDb.select().from(unitSales).where(eq(unitSales.shopId, manager.shop.id))).length, salesBefore);
+    assert.equal((await systemDb.select().from(customers).where(eq(customers.shopId, manager.shop.id))).length, customersBefore);
+    // Logged on the tab while the sale was being typed.
+    assert.ok("id" in (await logSticker(manager, { stickerNumber: "T2", plateClass: "sticker", customerId: made.id })));
+    assert.deepEqual(await logSale(manager, input({ soldOn: "2026-06-03" }, { customerId: made.id, sticker: { stickerNumber: "T2", stickerKind: "sticker" } })), {
+      error: "T2 is already in the log, as a sticker for Tamsin Okonkwo.",
+      field: "stickerNumber",
+    });
+
+    // A correction can log one forgotten; saving it again changes nothing.
+    const forgot = await log(manager, { soldOn: "2026-06-04", customerName: "Tamsin Okonkwo" }, { customerId: made.id });
+    const values = saleValues((await getSale(manager.shop.id, forgot))!);
+    assert.deepEqual(await updateSale(manager, forgot, { ...values, customerId: made.id }), { ok: true });
+    assert.deepEqual(await updateSale(manager, forgot, { ...values, customerId: made.id, sticker: { stickerNumber: "T3", stickerKind: "sticker" } }), { ok: true });
+    assert.deepEqual((await stickersForSale(manager.shop.id, forgot)).map((each) => each.stickerNumber), ["T3"]);
+    assert.equal((await systemDb.select().from(auditLog).where(and(eq(auditLog.targetId, forgot), eq(auditLog.action, "unit_sale.updated")))).length, 0);
+    // A sale with nobody on file can't take one until they're added.
+    const nobody = await log(manager, { soldOn: "2026-06-05", customerName: "Walk In" });
+    const theirs = saleValues((await getSale(manager.shop.id, nobody))!);
+    assert.deepEqual(await updateSale(manager, nobody, { ...theirs, sticker: { stickerNumber: "T4", stickerKind: "sticker" } }), { error: STICKER_NEEDS_CUSTOMER, field: "stickerNumber" });
+    assert.deepEqual(await updateSale(manager, nobody, { ...theirs, addCustomer: "on", sticker: { stickerNumber: "T4", stickerKind: "sticker" } }), { ok: true });
+    assert.equal((await stickersForSale(manager.shop.id, nobody))[0].customerName, "Walk In");
+
+    // Removing the sale keeps the sticker, its customer's, untied.
+    const removed = await removeSale(manager, forgot);
+    assert.ok("ok" in removed);
+    const kept = await getStickerEntry(manager.shop.id, (await stickersForCustomer(manager.shop.id, made.id)).find((each) => each.stickerNumber === "T3")!.id);
+    assert.equal(kept?.customerId, made.id);
+    const [untied] = await systemDb.select({ saleId: stickerPlateLog.saleId }).from(stickerPlateLog).where(eq(stickerPlateLog.id, kept!.id));
+    assert.equal(untied.saleId, null);
+    const [removal] = await systemDb.select().from(auditLog).where(and(eq(auditLog.targetId, forgot), eq(auditLog.action, "unit_sale.removed")));
+    assert.ok(describeAuditEntry(removal).facts.some((fact) => fact.label === "Kept on the Sticker & Plate log" && fact.value === "Sticker T3"));
+
+    // An entry can't be tied to another shop's sale.
+    const elsewhere = await log(other, { soldOn: "2026-06-06", customerName: "Elsewhere" });
+    await assert.rejects(
+      withShop(manager.shop.id, (tx) => tx.update(stickerPlateLog).set({ saleId: elsewhere }).where(eq(stickerPlateLog.id, kept!.id))),
+      (error: Error & { cause?: { code?: string } }) => error.cause?.code === "23503",
+    );
+    assert.deepEqual(await stickersForSale(other.shop.id, result.id), []);
   });
 
   test("app_user can't move a sale to another shop, or change who logged it", async () => {

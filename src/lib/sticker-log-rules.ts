@@ -57,6 +57,36 @@ export function checkStickerEntry(input: { stickerNumber: unknown; plateClass: u
 export const parseKindFilter = (value: unknown): EntryKind | null =>
   typeof value === "string" && (ENTRY_KINDS as readonly string[]).includes(value) ? (value as EntryKind) : null;
 
+// --- With a NUSR sale -----------------------------------------------------------
+
+// The sticker or plate handed out with a unit sold, typed on the NUSR's
+// sale form (its Unit section): the number, and what it is ("sticker",
+// "1" or "2"). It goes on this log for the sale's customer, tied to the
+// sale (logSale in src/lib/nusr.ts).
+export const SALE_STICKER_LABELS = { stickerNumber: "Sticker or plate #", stickerKind: "What it is" } as const;
+export type SaleStickerKey = keyof typeof SALE_STICKER_LABELS;
+export const SALE_STICKER_KEYS = Object.keys(SALE_STICKER_LABELS) as SaleStickerKey[];
+
+export const PICK_STICKER_KIND = "Pick what the sticker or plate is: a sticker, or a Class 1 or Class 2 plate.";
+// A sticker or plate is logged for a customer on file.
+export const STICKER_NEEDS_CUSTOMER = "A sticker or plate is logged for a customer on file: pick them, or tick Add them to Customers.";
+
+// The sale form's sticker boxes, checked: no number is none (what it is,
+// alone, is kept for the next sale and logs nothing).
+export function checkSaleSticker(
+  input: Partial<Record<SaleStickerKey, unknown>> | null | undefined,
+): { sticker: StickerEntryFields | null } | { error: string; field: SaleStickerKey } {
+  const typed = input ?? {};
+  if (!normalizeSticker(typed.stickerNumber)) return { sticker: null };
+  const number = checkStickerEntry({ stickerNumber: typed.stickerNumber, plateClass: null });
+  if ("error" in number) {
+    return { error: number.error === "That number is too long." ? "That sticker or plate number is too long." : number.error, field: "stickerNumber" };
+  }
+  const kind = parseKindFilter(typed.stickerKind);
+  if (!kind) return { error: PICK_STICKER_KIND, field: "stickerKind" };
+  return { sticker: { stickerNumber: number.entry.stickerNumber, plateClass: classOf(kind) } };
+}
+
 export type StickerLogRow = {
   stickerNumber: string;
   // Null for one on hand (not handed out yet): a blank Customer Name, as
@@ -108,6 +138,10 @@ export type StockLevel = {
 };
 
 export const isLowStock = (level: Pick<StockLevel, "onHand">) => level.onHand < LOW_STOCK_BELOW;
+
+// The next to hand out of each kind on hand, for a form to offer.
+export const nextOfEachKind = (levels: StockLevel[]): Partial<Record<EntryKind, string>> =>
+  Object.fromEntries(levels.flatMap((level) => (level.next ? [[level.kind, level.next]] : [])));
 
 // "1 sticker", "7 stickers", "1 Class 1 plate", "0 Class 2 plates".
 export const stockWords = (kind: EntryKind, count: number) =>

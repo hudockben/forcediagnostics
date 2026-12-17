@@ -10,7 +10,8 @@ import { locUnitLabel } from "@/lib/loc-rules";
 import { getSale, saleSuggestions } from "@/lib/nusr";
 import { DEFAULT_BONUS_RATE_BP, DEFAULT_HOLDBACK_RATE_BP, formatDay, logSearch, saleValues, shopToday, shopYear, unitLabel } from "@/lib/nusr-rules";
 import { requireCapability } from "@/lib/session";
-import { getCustomerChoice } from "@/lib/sticker-log";
+import { getCustomerChoice, getStickerStock, stickersForSale } from "@/lib/sticker-log";
+import { entryLabel, nextOfEachKind } from "@/lib/sticker-log-rules";
 
 import { RemoveSaleForm, SaleForm, SavedNotice, WidePage } from "../forms";
 
@@ -32,11 +33,16 @@ async function SaleScreen({ params, searchParams }: { params: PageProps<"/nusr/[
   const back = logSearch(query.back, shopYear());
   const sale = await getSale(user.shop.id, id);
   if (!sale) notFound();
-  const [suggestions, customer, tradeIns] = await Promise.all([
+  const [suggestions, customer, tradeIns, stickers, stock] = await Promise.all([
     saleSuggestions(user.shop.id),
     sale.customerId ? getCustomerChoice(user.shop.id, sale.customerId) : Promise.resolve(null),
     tradeInsForSale(user.shop.id, sale.id),
+    stickersForSale(user.shop.id, sale.id),
+    getStickerStock(user.shop.id),
   ]);
+  // A trade-in or a sticker saved with a correction changes the page
+  // without changing the sale: it's shown fresh all the same.
+  const version = [sale.updatedAt.toISOString(), tradeIns.length, stickers.length].join("|");
   const label = `${unitLabel(sale)} to ${sale.customerName}`;
   return (
     <WidePage className="space-y-6">
@@ -64,13 +70,15 @@ async function SaleScreen({ params, searchParams }: { params: PageProps<"/nusr/[
         />
       </div>
       {/* A new one for each save, so a save after a problem says so again. */}
-      {query.saved === "1" && <SavedNotice key={`saved-${sale.updatedAt.toISOString()}`} />}
+      {query.saved === "1" && <SavedNotice key={`saved-${version}`} />}
       <SaleForm
         // Next keeps a visited page alive: a sale saved since is shown fresh.
-        key={sale.updatedAt.toISOString()}
+        key={version}
         sale={{ id: sale.id, values: saleValues(sale), customer }}
         back={back}
         tradeIns={tradeIns.map((unit) => ({ id: unit.id, label: locUnitLabel(unit), stockNumber: unit.stockNumber, cost: unit.cost }))}
+        stickers={stickers.map((entry) => ({ id: entry.id, label: entryLabel(entry.plateClass), stickerNumber: entry.stickerNumber }))}
+        nextOnHand={nextOfEachKind(stock)}
         defaults={{ soldOn: shopToday(), holdbackRateBp: DEFAULT_HOLDBACK_RATE_BP, bonusRateBp: DEFAULT_BONUS_RATE_BP }}
         suggestions={{
           salespeople: suggestions.salespeople,
