@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 import type { Sale } from "@/lib/nusr";
+import type { SaleStickers } from "@/lib/sticker-log";
 import {
   CONDITION_LETTERS,
   SALE_LABELS,
@@ -14,10 +15,15 @@ import {
   unitLabel,
   type SaleTotals,
 } from "@/lib/nusr-rules";
+import { entryLabel } from "@/lib/sticker-log-rules";
 
 // The NUSR as a table, for the log and its printout: the columns that
 // matter most, or every column the spreadsheet had, in its order, with the
 // totals of everything listed under them.
+
+// What a row shows besides the sale itself: the stickers and plates logged
+// with each sale (on the Sticker & Plate log), by sale.
+type RowExtras = { stickers: SaleStickers };
 
 type Column = {
   key: string;
@@ -27,12 +33,26 @@ type Column = {
   // Words, which wrap on paper so a long name or model never pushes the
   // page wider than it is.
   wrap?: boolean;
-  cell: (sale: Sale) => ReactNode;
+  cell: (sale: Sale, extras: RowExtras) => ReactNode;
   // What its totals row says: a sum, a percentage of totals, or nothing.
   total?: (totals: SaleTotals) => ReactNode;
 };
 
 const money = (cents: number | null) => (cents === null ? "" : formatMoney(cents));
+
+// The sticker or plate handed out with the unit: its number, and what it is
+// under it.
+const STICKER_COLUMN: Column = {
+  key: "sticker",
+  label: "Sticker / Plate #",
+  cell: (sale, { stickers }) =>
+    (stickers[sale.id] ?? []).map((sticker) => (
+      <span key={sticker.stickerNumber} className="block" data-nusr-sale-sticker>
+        <span className="block font-mono tracking-wide">{sticker.stickerNumber}</span>
+        <span className="block text-[11px] opacity-70">{entryLabel(sticker.plateClass)}</span>
+      </span>
+    )),
+};
 
 const flagsOf = (sale: Sale) => {
   const flags = saleFlags(sale);
@@ -65,6 +85,7 @@ const KEY_COLUMNS: Column[] = [
       </>
     ),
   },
+  STICKER_COLUMN,
   { key: "salesPrice", label: "Sales Price", numeric: true, cell: (sale) => money(sale.salesPrice), total: (t) => formatMoney(t.amounts.salesPrice) },
   { key: "unitProfit", label: "Unit Profit", numeric: true, cell: (sale) => formatMoney(sale.figures.unitProfit), total: (t) => formatMoney(t.figures.unitProfit) },
   { key: "accProfit", label: "Acc. Profit", numeric: true, cell: (sale) => formatMoney(sale.figures.accProfit), total: (t) => formatMoney(t.figures.accProfit) },
@@ -163,6 +184,7 @@ const ALL_COLUMNS: Column[] = [
   { key: "unitType", label: "Type", wrap: true, cell: (sale) => UNIT_TYPE_LABELS[sale.unitType] },
   { key: "rates", label: "Holdback % / Bonus %", numeric: true, cell: (sale) => `${formatRate(sale.holdbackRateBp)} / ${formatRate(sale.bonusRateBp)}` },
   amountColumn("bonusAdjustment"),
+  STICKER_COLUMN,
 ];
 
 export type TableColumns = "key" | "all";
@@ -173,7 +195,7 @@ export const MARK_PAID_FORM = "nusr-mark-paid";
 // Every column doesn't fit a printed page across, so printed it's four
 // tables one after another, each starting with the day and the customer.
 const PRINT_GROUPS: { title: string; keys: string[] }[] = [
-  { title: "The customer and the unit", keys: ["salesperson", "customerAddress", "customerPhone", "unitYear", "unitModel", "condition", "vin", "category", "unitType"] },
+  { title: "The customer and the unit", keys: ["salesperson", "customerAddress", "customerPhone", "unitYear", "unitModel", "condition", "vin", "sticker", "category", "unitType"] },
   { title: "Price and profit", keys: ["msrp", "salesPrice", "dealerCost", "unitLabor", "rebate", "unitProfit", "unitProfitPct", "accPrice", "accCost", "accLabor", "accProfit", "accProfitPct"] },
   { title: "Service contract, holdback and bonus", keys: ["escPrice", "escCost", "rewards", "holdback", "totalProfit", "profitPct", "totalBonus", "holdbackBonus", "salesBonus", "rates", "bonusAdjustment"] },
   { title: "Financing, payoff and notes", keys: ["financeCompany", "amountFinanced", "downPayment", "fundingReceivedOn", "paidOn", "comsNumber", "notes"] },
@@ -195,6 +217,7 @@ export function SalesTable({
   variant,
   back = "",
   ticking = false,
+  stickers,
 }: {
   sales: Sale[];
   totals: SaleTotals;
@@ -203,7 +226,10 @@ export function SalesTable({
   back?: string;
   // A tick box on each sale, for marking them paid off together.
   ticking?: boolean;
+  // The stickers and plates logged with the sales (stickersForSales).
+  stickers: SaleStickers;
 }) {
+  const extras: RowExtras = { stickers };
   if (variant === "print" && columns === "all") {
     return (
       <div className="space-y-6" data-nusr-table="all">
@@ -212,14 +238,24 @@ export function SalesTable({
             <h2 className="mb-1 text-[10pt] font-semibold">
               {index + 1}. {group.title}
             </h2>
-            <SalesTableOf sales={sales} totals={totals} shown={[columnOf("soldOn"), columnOf("customerName"), ...group.keys.map(columnOf)]} variant="print" back="" />
+            <SalesTableOf sales={sales} totals={totals} shown={[columnOf("soldOn"), columnOf("customerName"), ...group.keys.map(columnOf)]} variant="print" back="" extras={extras} />
           </section>
         ))}
       </div>
     );
   }
   const shown = columns === "all" ? ALL_COLUMNS : KEY_COLUMNS;
-  return <SalesTableOf sales={sales} totals={totals} shown={ticking && variant === "screen" ? [TICK_COLUMN, ...shown] : shown} variant={variant} back={back} tableColumns={columns} />;
+  return (
+    <SalesTableOf
+      sales={sales}
+      totals={totals}
+      shown={ticking && variant === "screen" ? [TICK_COLUMN, ...shown] : shown}
+      variant={variant}
+      back={back}
+      tableColumns={columns}
+      extras={extras}
+    />
+  );
 }
 
 const TICK_COLUMN: Column = {
@@ -249,6 +285,7 @@ function SalesTableOf({
   variant,
   back,
   tableColumns,
+  extras,
 }: {
   sales: Sale[];
   totals: SaleTotals;
@@ -256,6 +293,7 @@ function SalesTableOf({
   variant: "screen" | "print";
   back: string;
   tableColumns?: TableColumns;
+  extras: RowExtras;
 }) {
   const screen = variant === "screen";
   const cellClass = screen ? "px-3 py-2.5 align-top whitespace-nowrap first:pl-5 last:pr-5 sm:first:pl-6 sm:last:pr-6" : "border border-neutral-300 px-1.5 py-1 align-top";
@@ -286,10 +324,10 @@ function SalesTableOf({
                     className="font-medium text-glow hover:underline focus-visible:ring-2 focus-visible:ring-glow/40 focus-visible:outline-none"
                     aria-label={`${formatDay(sale.soldOn)}: ${unitLabel(sale)} to ${sale.customerName}`}
                   >
-                    {column.cell(sale)}
+                    {column.cell(sale, extras)}
                   </Link>
                 ) : (
-                  column.cell(sale)
+                  column.cell(sale, extras)
                 )}
               </td>
             ))}

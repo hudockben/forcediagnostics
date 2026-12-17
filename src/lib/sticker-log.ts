@@ -379,6 +379,25 @@ export async function stickersForSale(shopId: string, saleId: string): Promise<S
   );
 }
 
+export type SaleStickers = Record<string, { stickerNumber: string; plateClass: PlateClass | null }[]>;
+
+// The stickers and plates logged with each of these NUSR sales, the first
+// first, for the NUSR's log and its printout (at most MAX_LOG_ROWS sales).
+export async function stickersForSales(shopId: string, saleIds: string[]): Promise<SaleStickers> {
+  const ids = [...new Set(saleIds.filter(isUuid))];
+  if (ids.length === 0) return {};
+  const rows = await withShop(shopId, (tx) =>
+    tx
+      .select({ saleId: stickerPlateLog.saleId, stickerNumber: stickerPlateLog.stickerNumber, plateClass: stickerPlateLog.plateClass })
+      .from(stickerPlateLog)
+      .where(inArray(stickerPlateLog.saleId, ids))
+      .orderBy(asc(stickerPlateLog.createdAt), asc(stickerPlateLog.id)),
+  );
+  const bySale: SaleStickers = {};
+  for (const { saleId, ...sticker } of rows) if (saleId) (bySale[saleId] ??= []).push(sticker);
+  return bySale;
+}
+
 // Unties the stickers and plates logged with a sale that's being removed:
 // they stay in the log, their customer's (they were handed out all the
 // same). What stayed, as "Class 1 plate 12345".
