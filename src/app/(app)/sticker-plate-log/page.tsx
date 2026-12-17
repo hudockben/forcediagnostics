@@ -14,6 +14,7 @@ import {
   entryLabel,
   isLowStock,
   lowStockMessage,
+  nextOfEachKind,
   parseKindFilter,
   parseOnHandFilter,
   type EntryKind,
@@ -99,7 +100,7 @@ async function StickerLogScreen({ searchParams }: { searchParams: PageProps<"/st
       {typeof params.removed === "string" && <Notice>{params.removed} removed from the log.</Notice>}
 
       <Card title="Log a sticker or plate">
-        <StickerForm initialCustomer={customer} nextOnHand={Object.fromEntries(stock.flatMap((level) => (level.next ? [[level.kind, level.next]] : [])))} />
+        <StickerForm initialCustomer={customer} nextOnHand={nextOfEachKind(stock)} />
       </Card>
 
       <div id="stock" className="scroll-mt-6">

@@ -874,6 +874,9 @@ export const stickerPlateLog = pgTable(
     // When it came into stock, on hand; null for one logged straight to a
     // customer, never on hand here.
     receivedAt: timestamp("received_at", { withTimezone: true }),
+    // The NUSR sale it was handed out with, when it was logged on the
+    // sale's form; null for one logged on this tab or imported.
+    saleId: uuid("sale_id"),
     // Who logged it and when: to its customer, or into stock while it's on
     // hand (handing it out logs it again, then).
     createdByUserId: text("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
@@ -889,6 +892,15 @@ export const stickerPlateLog = pgTable(
       foreignColumns: [customers.id, customers.shopId],
     }),
     index("sticker_plate_log_customer").on(t.customerId),
+    // Its sale can only be one of its own shop's. Removing the sale unties
+    // it first (removeSale in src/lib/nusr.ts): it was handed out all the
+    // same.
+    foreignKey({
+      name: "sticker_plate_log_sale_shop_fk",
+      columns: [t.saleId, t.shopId],
+      foreignColumns: [unitSales.id, unitSales.shopId],
+    }),
+    index("sticker_plate_log_sale").on(t.saleId),
     index("sticker_plate_log_shop_created").on(t.shopId, t.createdAt),
     // What's on hand, and which kinds the shop keeps in stock (the tab's
     // badge reads it on every page).

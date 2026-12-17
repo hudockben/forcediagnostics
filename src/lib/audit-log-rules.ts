@@ -208,6 +208,7 @@ export function describeAuditEntry(entry: Pick<AuditLogEntry, "action" | "target
 
       // Sticker & Plate log
       case "sticker.logged":
+        if (d.from === "NUSR") fact("Logged with", "a sale in the NUSR");
         return d.fromStock
           ? `Handed out ${stickerOrPlate(d.plateClass)} ${str(d.stickerNumber)} from stock`
           : `Logged ${stickerOrPlate(d.plateClass)} ${str(d.stickerNumber)}`;
@@ -278,6 +279,7 @@ export function describeAuditEntry(entry: Pick<AuditLogEntry, "action" | "target
         fact("VIN", d.vin);
         if (typeof d.salesPrice === "number") fact("Sales Price", formatMoney(d.salesPrice));
         if (str(d.tradeIn)) fact("Trade-in, onto the LOC", `${str(d.tradeIn)}${str(d.tradeInStockNumber) ? ` (stock # ${str(d.tradeInStockNumber)})` : ""}`);
+        if (str(d.sticker)) fact("Onto the Sticker & Plate log", str(d.sticker));
         return `Logged the sale of ${str(d.unit) || "a unit"} to ${str(d.customerName)}`;
       case "unit_sale.updated": {
         const changes = (d.changes ?? {}) as Record<string, { from?: unknown; to?: unknown }>;
@@ -296,6 +298,7 @@ export function describeAuditEntry(entry: Pick<AuditLogEntry, "action" | "target
         if (typeof d.salesPrice === "number") fact("Sales Price", formatMoney(d.salesPrice));
         if (typeof d.totalProfit === "number") fact("Total profit", formatMoney(d.totalProfit));
         if (Array.isArray(d.tradeInsKept) && d.tradeInsKept.length > 0) fact("Its trade-in, kept on the LOC", inWords(d.tradeInsKept.map(str)));
+        if (Array.isArray(d.stickersKept) && d.stickersKept.length > 0) fact("Kept on the Sticker & Plate log", inWords(d.stickersKept.map(str)));
         return `Removed the sale of ${str(d.unit) || "a unit"} to ${str(d.customerName)} from the NUSR`;
       case "unit_sales.imported":
         fact("Added", num(d.added));

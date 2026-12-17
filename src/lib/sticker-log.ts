@@ -28,6 +28,7 @@ import {
   STICKER_LOG_PAGE_SIZE,
   checkStickerEntry,
   classOf,
+  entryLabel,
   entryWords,
   kindOf,
   parseKindFilter,
@@ -35,6 +36,7 @@ import {
   stockWords,
   type EntryKind,
   type PlateClass,
+  type StickerEntryFields,
   type StickerLogRow,
   type StockLevel,
 } from "@/lib/sticker-log-rules";
@@ -287,6 +289,55 @@ async function alreadyLogged(tx: ShopTransaction, stickerNumber: string, except?
 
 export type StickerInput = { stickerNumber: unknown; plateClass: unknown; customerId?: unknown; newCustomerName?: unknown };
 
+// A sticker or plate checked against the log, ready for logStickerIn: the
+// entry on hand it hands out (locked to the end of the transaction), or
+// none for a number new to the log.
+export type StickerToLog = StickerEntryFields & { onHandId: string | null };
+
+// Whether a sticker or plate can be logged to a customer, asked before
+// anything's saved: not when its number is someone's already, or on hand
+// as something else.
+export async function stickerToLog(tx: ShopTransaction, entry: StickerEntryFields): Promise<StickerToLog | { error: string }> {
+  const { stickerNumber, plateClass } = entry;
+  const found = await findNumber(tx, stickerNumber);
+  if (found && found.customerId !== null) return { error: `${stickerNumber} is already in the log, as ${whatAndWhose(found)}.` };
+  if (found && found.plateClass !== plateClass) {
+    return { error: `${stickerNumber} is on hand as a ${entryWords(found.plateClass)}: pick ${ENTRY_KIND_LABELS[kindOf(found.plateClass)]}.` };
+  }
+  return { ...entry, onHandId: found?.id ?? null };
+}
+
+// Logs a sticker or plate stickerToLog let through for one of the shop's
+// customers, in the transaction it was checked in: one on hand is handed
+// out (logged to them, now, by whoever logs it). From a NUSR sale's form,
+// it's tied to the sale (a sale of the shop's own: its foreign key sees to
+// that). A number logged by someone else a moment ago breaks the unique key
+// sticker_plate_log_shop_sticker.
+export async function logStickerIn(
+  tx: ShopTransaction,
+  actor: CurrentUser,
+  sticker: StickerToLog,
+  customerId: string,
+  saleId: string | null = null,
+): Promise<{ id: string; fromStock: boolean }> {
+  const { stickerNumber, plateClass, onHandId } = sticker;
+  const from = saleId ? { saleId, from: "NUSR" } : {};
+  if (onHandId) {
+    await tx
+      .update(stickerPlateLog)
+      .set({ customerId, ...(saleId ? { saleId } : {}), createdAt: sql`now()`, createdByUserId: actor.id })
+      .where(eq(stickerPlateLog.id, onHandId));
+    await audit(tx, actor, "sticker.logged", onHandId, { stickerNumber, plateClass, customerId, fromStock: true, ...from });
+    return { id: onHandId, fromStock: true };
+  }
+  const [row] = await tx
+    .insert(stickerPlateLog)
+    .values({ shopId: actor.shop.id, customerId, saleId, stickerNumber, plateClass, createdByUserId: actor.id })
+    .returning({ id: stickerPlateLog.id });
+  await audit(tx, actor, "sticker.logged", row.id, { stickerNumber, plateClass, customerId, ...from });
+  return { id: row.id, fromStock: false };
+}
+
 // Logs a sticker or plate for its customer. One on hand (that number, that
 // kind) is handed out: logged to them, now, by whoever logs it.
 export async function logSticker(
@@ -295,37 +346,49 @@ export async function logSticker(
 ): Promise<{ id: string; customerId: string; fromStock: boolean } | { error: string }> {
   const checked = checkStickerEntry(input);
   if ("error" in checked) return checked;
-  const { stickerNumber, plateClass } = checked.entry;
+  const { stickerNumber } = checked.entry;
   try {
     return await withShop(actor.shop.id, async (tx) => {
-      const found = await findNumber(tx, stickerNumber);
-      if (found && found.customerId !== null) return { error: `${stickerNumber} is already in the log, as ${whatAndWhose(found)}.` };
-      if (found && found.plateClass !== plateClass) {
-        return { error: `${stickerNumber} is on hand as a ${entryWords(found.plateClass)}: pick ${ENTRY_KIND_LABELS[kindOf(found.plateClass)]}.` };
-      }
+      const sticker = await stickerToLog(tx, checked.entry);
+      if ("error" in sticker) return sticker;
       const customer = await customerFor(tx, actor, input);
       if (customer === null) return PICK_CUSTOMER;
       if ("error" in customer) return customer;
-      if (found) {
-        await tx
-          .update(stickerPlateLog)
-          .set({ customerId: customer.id, createdAt: sql`now()`, createdByUserId: actor.id })
-          .where(eq(stickerPlateLog.id, found.id));
-        await audit(tx, actor, "sticker.logged", found.id, { stickerNumber, plateClass, customerId: customer.id, fromStock: true });
-        return { id: found.id, customerId: customer.id, fromStock: true };
-      }
-      const [row] = await tx
-        .insert(stickerPlateLog)
-        .values({ shopId: actor.shop.id, customerId: customer.id, stickerNumber, plateClass, createdByUserId: actor.id })
-        .returning({ id: stickerPlateLog.id });
-      await audit(tx, actor, "sticker.logged", row.id, { stickerNumber, plateClass, customerId: customer.id });
-      return { id: row.id, customerId: customer.id, fromStock: false };
+      const logged = await logStickerIn(tx, actor, sticker, customer.id);
+      return { ...logged, customerId: customer.id };
     });
   } catch (error) {
     // Logged by someone else a moment ago.
     if (unique(error)) return { error: `${stickerNumber} is already in the log.` };
     throw error;
   }
+}
+
+// The stickers and plates logged with a NUSR sale, the first first, for
+// the sale's page.
+export async function stickersForSale(shopId: string, saleId: string): Promise<StickerEntry[]> {
+  if (!isUuid(saleId)) return [];
+  return withShop(shopId, (tx) =>
+    tx
+      .select(entryColumns)
+      .from(stickerPlateLog)
+      .leftJoin(customers, eq(customers.id, stickerPlateLog.customerId))
+      .leftJoin(users, eq(users.id, stickerPlateLog.createdByUserId))
+      .where(eq(stickerPlateLog.saleId, saleId))
+      .orderBy(asc(stickerPlateLog.createdAt), asc(stickerPlateLog.id)),
+  );
+}
+
+// Unties the stickers and plates logged with a sale that's being removed:
+// they stay in the log, their customer's (they were handed out all the
+// same). What stayed, as "Class 1 plate 12345".
+export async function untieSaleStickers(tx: ShopTransaction, saleId: string): Promise<string[]> {
+  const rows = await tx
+    .update(stickerPlateLog)
+    .set({ saleId: null })
+    .where(eq(stickerPlateLog.saleId, saleId))
+    .returning({ stickerNumber: stickerPlateLog.stickerNumber, plateClass: stickerPlateLog.plateClass });
+  return rows.map((row) => `${entryLabel(row.plateClass)} ${row.stickerNumber}`);
 }
 
 // Corrects an entry: its number, what it is (a sticker or a plate's class)

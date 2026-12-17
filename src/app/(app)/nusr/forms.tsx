@@ -47,6 +47,18 @@ import {
   type UnitType,
 } from "@/lib/nusr-rules";
 import type { CustomerChoice } from "@/lib/sticker-log";
+import {
+  ENTRY_KINDS,
+  ENTRY_KIND_LABELS,
+  MAX_STICKER_LENGTH,
+  PICK_STICKER_KIND,
+  SALE_STICKER_LABELS,
+  STICKER_NEEDS_CUSTOMER,
+  checkSaleSticker,
+  normalizeSticker,
+  type EntryKind,
+  type SaleStickerKey,
+} from "@/lib/sticker-log-rules";
 import { useFormAction } from "@/lib/use-form-action";
 
 import { customerForSaleAction, decodeVinAction, markPaidAction, removeSaleAction, saveSaleAction, searchSaleCustomersAction, type SaleFormState } from "./actions";
@@ -431,10 +443,11 @@ function CustomerSearch({ onPick, inputRef }: { onPick: (choice: BuyerChoice) =>
 
 // --- The sale ----------------------------------------------------------------------------
 
-// What's wrong in each box (the sale's, or its trade-in's), as the form
-// reads it or as the server said: shown under the box, and tied to it for
-// screen readers.
-const ProblemsContext = createContext<Partial<Record<keyof SaleValues | TradeInKey, string>>>({});
+// What's wrong in each box (the sale's, its trade-in's or its sticker's), as
+// the form reads it or as the server said: shown under the box, and tied
+// to it for screen readers.
+type BoxKey = keyof SaleValues | TradeInKey | SaleStickerKey;
+const ProblemsContext = createContext<Partial<Record<BoxKey, string>>>({});
 
 // The days between two days ("2026-10-01"), whichever comes first; NaN for
 // a day that isn't one.
@@ -704,6 +717,130 @@ function TradeInSection({
   );
 }
 
+// --- The sticker or plate --------------------------------------------------------------
+
+type StickerValues = Record<SaleStickerKey, string>;
+const blankSticker = (): StickerValues => ({ stickerNumber: "", stickerKind: "" });
+
+export type SaleFormSticker = { id: string; label: string; stickerNumber: string };
+
+// The sticker or plate handed out with the unit. When the sale's saved it
+// goes on the Sticker & Plate log for the customer, tied to the sale (one
+// on hand is handed out). The next of each kind on hand is offered, its
+// number and kind at a tap. A sale being corrected lists the ones logged
+// with it, and can take one (forgotten when it was logged, say).
+function StickerField({
+  values,
+  set,
+  nextOnHand,
+  logged,
+  customerName,
+  onFile,
+}: {
+  values: StickerValues;
+  set: (name: SaleStickerKey, value: string) => void;
+  nextOnHand: Partial<Record<EntryKind, string>>;
+  logged: SaleFormSticker[];
+  // Whom it's logged for: on file, or being added (onFile).
+  customerName: string;
+  onFile: boolean;
+}) {
+  const problems = useContext(ProblemsContext);
+  const problem = problems.stickerNumber ?? problems.stickerKind;
+  const typed = normalizeSticker(values.stickerNumber) !== "";
+  // Offered while the sale has none yet: one typed is still logged.
+  const offers =
+    logged.length > 0
+      ? []
+      : ENTRY_KINDS.flatMap((kind) => {
+          const number = nextOnHand[kind];
+          return number ? [{ kind, number }] : [];
+        });
+  const hintId = "sale-stickerNumber-hint";
+  return (
+    <div>
+      <label htmlFor="sale-stickerNumber" className={labelClass}>
+        {SALE_STICKER_LABELS.stickerNumber}
+      </label>
+      <div className="mt-1.5 grid grid-cols-[minmax(0,1fr)_minmax(0,9.5rem)] gap-2">
+        <input
+          id="sale-stickerNumber"
+          name="stickerNumber"
+          value={values.stickerNumber}
+          onChange={(event) => set("stickerNumber", event.target.value)}
+          maxLength={MAX_STICKER_LENGTH + 4}
+          autoComplete="off"
+          autoCapitalize="characters"
+          spellCheck={false}
+          className={`${inputBaseClass} font-mono tracking-wide uppercase`}
+          aria-describedby={hintId}
+          aria-invalid={problems.stickerNumber ? true : undefined}
+          data-nusr-sticker
+        />
+        <select
+          id="sale-stickerKind"
+          name="stickerKind"
+          value={values.stickerKind}
+          onChange={(event) => set("stickerKind", event.target.value)}
+          aria-label="What the sticker or plate is"
+          aria-describedby={hintId}
+          aria-invalid={problems.stickerKind ? true : undefined}
+          className={`${inputBaseClass} appearance-none text-sm ${values.stickerKind ? "" : "text-ink-muted"}`}
+          data-nusr-sticker-kind
+        >
+          <option value="">{SALE_STICKER_LABELS.stickerKind}</option>
+          {ENTRY_KINDS.map((kind) => (
+            <option key={kind} value={kind}>
+              {ENTRY_KIND_LABELS[kind]}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div id={hintId} className={hintClass}>
+        {logged.length > 0 && (
+          <p data-nusr-stickers>
+            With this sale:{" "}
+            {logged.map((entry, index) => (
+              <span key={entry.id}>
+                {index > 0 && ", "}
+                <Link href={`/sticker-plate-log/${entry.id}`} className="font-medium text-glow/90 hover:text-glow hover:underline">
+                  {entry.label} <span className="font-mono">{entry.stickerNumber}</span>
+                </Link>
+              </span>
+            ))}
+            .
+          </p>
+        )}
+        {problem ? (
+          <p className="text-trail">{problem}</p>
+        ) : typed && !onFile ? (
+          <p className="text-trail">{STICKER_NEEDS_CUSTOMER}</p>
+        ) : typed || offers.length === 0 ? (
+          <p>Goes on the Sticker &amp; Plate log for {customerName.trim() || "the customer"}.</p>
+        ) : (
+          <p className="flex flex-wrap items-center gap-x-3" data-nusr-next-on-hand>
+            <span>Next on hand:</span>
+            {offers.map(({ kind, number }) => (
+              <button
+                key={kind}
+                type="button"
+                onClick={() => {
+                  set("stickerKind", kind);
+                  set("stickerNumber", number);
+                  document.getElementById("sale-stickerNumber")?.focus();
+                }}
+                className="-mx-1 inline-flex min-h-11 items-center px-1 font-medium whitespace-nowrap text-glow/90 hover:text-glow hover:underline focus-visible:ring-2 focus-visible:ring-glow/40 focus-visible:outline-none"
+              >
+                {ENTRY_KIND_LABELS[kind]}&nbsp;<span className="font-mono">{number}</span>
+              </button>
+            ))}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function Section({ title, children, columns = "sm:grid-cols-2 xl:grid-cols-3" }: { title: string; children: ReactNode; columns?: string }) {
   return (
     <fieldset className={sectionClass}>
@@ -751,6 +888,8 @@ export function SaleForm({
   suggestions,
   back = "",
   tradeIns = [],
+  stickers = [],
+  nextOnHand = {},
 }: {
   sale: SaleFormSale | null;
   // The log as it was before the sale was opened ("?year=2025…").
@@ -761,6 +900,10 @@ export function SaleForm({
   suggestions: SaleSuggestionLists;
   // The trade-ins the sale being corrected brought in, on the LOC.
   tradeIns?: SaleTradeIn[];
+  // The stickers and plates logged with the sale being corrected.
+  stickers?: SaleFormSticker[];
+  // The next sticker and plate of each kind on hand, to offer.
+  nextOnHand?: Partial<Record<EntryKind, string>>;
 }) {
   const { state, pending, formProps } = useFormAction<SaleFormState>(saveSaleAction, {});
   const fresh = () => blankSaleValues(defaults);
@@ -821,6 +964,14 @@ export function SaleForm({
     setTradeDecode(null);
   };
 
+  // The sticker or plate handed out with the unit: a problem the server or
+  // the form found with either box goes as soon as one's changed.
+  const [sticker, setSticker] = useState<StickerValues>(blankSticker);
+  const setStickerBox = (name: SaleStickerKey, value: string) => {
+    setSticker((old) => ({ ...old, [name]: value }));
+    setServerProblem((old) => (old?.field === "stickerNumber" || old?.field === "stickerKind" ? null : old));
+  };
+
   // What came back: after logging one with "Log and start another", say so
   // and clear the sale, keeping the day, salesman and rates.
   const [seen, setSeen] = useState(state);
@@ -837,6 +988,8 @@ export function SaleForm({
       setAddVehicle(true);
       clearTrade();
       setTheirVehicles([]);
+      // What it is stays, as a run of sales is often all one kind.
+      setSticker((old) => ({ ...blankSticker(), stickerKind: old.stickerKind }));
     }
   }
   useEffect(() => {
@@ -931,10 +1084,15 @@ export function SaleForm({
   // A trade-in's box that doesn't read shows as it's typed; one still to
   // fill in (its model, its value) only when the sale's sent.
   const tradeProblem = "error" in tradeCheck && !/^Enter /.test(tradeCheck.error) ? { [tradeCheck.field]: tradeCheck.error } : {};
-  const boxProblems: Partial<Record<keyof SaleValues | TradeInKey, string>> = {
+  // The sticker's number shows as it's typed; what it is, still to pick,
+  // only when the sale's sent.
+  const stickerCheck = checkSaleSticker(sticker);
+  const stickerProblem = "error" in stickerCheck && stickerCheck.error !== PICK_STICKER_KIND ? { [stickerCheck.field]: stickerCheck.error } : {};
+  const boxProblems: Partial<Record<BoxKey, string>> = {
     ...problems,
     ...("error" in vin ? { vin: vin.error } : {}),
     ...tradeProblem,
+    ...stickerProblem,
     ...(serverProblem ? { [serverProblem.field]: serverProblem.error } : {}),
   };
   const figures = saleFigures(amounts);
@@ -976,7 +1134,7 @@ export function SaleForm({
       onSubmit={(event) => {
         event.preventDefault();
         if (sending.current) return;
-        const first = (Object.keys(boxProblems) as (keyof SaleValues | TradeInKey)[])[0];
+        const first = (Object.keys(boxProblems) as BoxKey[])[0];
         if (first && first !== serverProblem?.field) {
           setMessage({ error: boxProblems[first] });
           focusBox(first);
@@ -987,6 +1145,19 @@ export function SaleForm({
           setMessage({ error: tradeCheck.error });
           setServerProblem({ field: tradeCheck.field, error: tradeCheck.error });
           focusBox(tradeCheck.field);
+          return;
+        }
+        // A sticker or plate still to say what it is, or with nobody on
+        // file to log it for (the box says so as it's typed).
+        if ("error" in stickerCheck) {
+          setMessage({ error: stickerCheck.error });
+          setServerProblem({ field: stickerCheck.field, error: stickerCheck.error });
+          focusBox(stickerCheck.field);
+          return;
+        }
+        if (stickerCheck.sticker && !onFileOrNew) {
+          setMessage({ error: STICKER_NEEDS_CUSTOMER });
+          focusBox("stickerNumber");
           return;
         }
         sending.current = true;
@@ -1191,6 +1362,14 @@ export function SaleForm({
           />
           <Field name="unitYear" values={values} set={set} inputMode="numeric" maxLength={4} />
           <Field name="unitModel" values={values} set={set} list="nusr-models" maxLength={SALE_LIMITS.unitModel} wide />
+          <StickerField
+            values={sticker}
+            set={setStickerBox}
+            nextOnHand={nextOnHand}
+            logged={stickers}
+            customerName={values.customerName}
+            onFile={onFileOrNew}
+          />
         </Section>
 
         <Section title="Unit price">
