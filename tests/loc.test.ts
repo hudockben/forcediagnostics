@@ -28,6 +28,7 @@ import {
   getLocUnit,
   importLocUnits,
   listLocUnits,
+  locTabForImport,
   locUnitForVin,
   markLocUnits,
   removeLocUnit,
@@ -35,7 +36,18 @@ import {
   updateLocUnit,
 } from "../src/lib/loc";
 import { locWorkbook } from "../src/lib/loc-export";
-import { findLocHeader, locColumns, parseLocDate, planLocImport, type LocImportRow } from "../src/lib/loc-import-rules";
+import {
+  balanceWithLoc,
+  findLocHeader,
+  locColumns,
+  locTabQuery,
+  parseLocDate,
+  planLocImport,
+  sameLocUnit,
+  stockMatchKey,
+  type LocImportRow,
+  type LocTabUnit,
+} from "../src/lib/loc-import-rules";
 import {
   checkLocUnit,
   checkTradeIn,
@@ -335,6 +347,10 @@ describe("reading the LOC sheet", () => {
       { row: 15, message: "Free floor ends 1/20/2024, before a 2027 could have come in: check the year.", skipped: false },
       { row: 17, message: "No cost: row left out.", skipped: true },
       { row: 18, message: "Stock # 8053120 is on row 13 too: this row is left out.", skipped: true },
+      // The sheet's own totals, checked against its units: its WE OWN SUM
+      // stops short, so its Grand Total does too; Total on Flooring is right.
+      { row: 11, message: "The sheet's We own total is $21,708.00, but its 4 units come to $70,156.00 ($48,448.00 more): check what its SUM adds up.", skipped: false },
+      { row: 25, message: "The sheet's Grand Total is $105,407.00, but its 8 units come to $153,855.00 ($48,448.00 more): check what its SUM adds up.", skipped: false },
     ]);
     // The sheet's marks aren't anyone's notes.
     assert.ok(plan.units.every((unit) => unit.notes === null));
@@ -396,6 +412,133 @@ describe("reading the LOC sheet", () => {
     };
     assert.deepEqual(again.units.map(strip), units);
     assert.deepEqual(again.sections, plan.sections);
+    // Its totals are what its units come to: no note about them.
+    assert.deepEqual(again.notes.map((note) => note.message), ["Free floor ends 1/20/2024, before a 2027 could have come in: check the year."]);
+  });
+});
+
+describe("the same unit, and the sheet balanced with the LOC tab", () => {
+  const ids = (stockNumber: string | null, vin: string | null = null) => ({ stockNumber, vin });
+
+  test("one unit: its stock # without case or leading zeros, its whole VIN, or the stock # a VIN gives", () => {
+    assert.equal(stockMatchKey("097695"), "97695");
+    assert.equal(stockMatchKey("T1234"), "t1234");
+    assert.ok(sameLocUnit(ids("097695"), ids("97695")));
+    assert.ok(sameLocUnit(ids("t1234"), ids("T1234")));
+    assert.ok(!sameLocUnit(ids("097695"), ids("097683")));
+    // By VIN, whatever stock # each was given.
+    assert.ok(sameLocUnit(ids("8071708", "4XARRU997V8071708"), ids(null, "4XARRU997V8071708")));
+    assert.ok(sameLocUnit(ids("T77", "4XARRU997V8071708"), ids("8071708", "4XARRU997V8071708")));
+    // One without a stock #: the one its VIN gives.
+    assert.ok(sameLocUnit(ids(null, "4XARRU997V8071708"), ids("8071708")));
+    assert.ok(sameLocUnit(ids("8071708"), ids(null, "4XARRU997V8071708")));
+    // Two whole VINs that differ are two units, whatever their ends give.
+    assert.ok(!sameLocUnit(ids(null, "4XARRU997V8071708"), ids("8071708", "3NSRZE997V8071708")));
+    // Two with nothing to know them by aren't one by that.
+    assert.ok(!sameLocUnit(ids(null), ids(null)));
+  });
+
+  test("a sheet's row the same unit as an earlier one is left out, and says why", () => {
+    const rows = [
+      ["Stock #", "Model", "VIN", "Cost"],
+      ["8071708", "2027 Rngr 1000 XP NSU - PPC", "", "32215"],
+      ["", "2027 Rngr 1000 XP NSU - PPC", "4XARRU997V8071708", "32215"],
+      ["204033", "2026 RZR XP 1000", "3NSXAW1R9TM204033", "21132"],
+      ["T9", "2026 RZR XP 1000", "3NSXAW1R9TM204033", "21132"],
+      ["", "2026 Phoenix 200 - Gray", "", "4694"],
+      ["", "2026 Phoenix 200 - Gray", "", "4694"],
+    ];
+    const plan = planLocImport(rows, 0, locColumns(rows[0]), { section: "loc" });
+    assert.deepEqual(plan.notes, [
+      { row: 3, message: "This row's VIN gives stock # 8071708, which is on row 2: this row is left out.", skipped: true },
+      { row: 5, message: "VIN 3NSXAW1R9TM204033 is on row 4 too: this row is left out.", skipped: true },
+    ]);
+    // Two alike with nothing to know them by can be two units.
+    assert.deepEqual(plan.units.map((unit) => unit.row), [2, 4, 6, 7]);
+  });
+
+  // The LOC tab: two units on the LOC, one ours, one twice (a zero
+  // dropped), one sold and paid off, and one no sheet row is.
+  const tabUnit = (id: string, values: Partial<LocTabUnit>): LocTabUnit => ({
+    id,
+    stockNumber: null,
+    vin: null,
+    unitYear: 2026,
+    model: "Spm 110 - Blue",
+    cost: 376400,
+    freeFloorEnds: null,
+    onLoc: true,
+    soldOn: null,
+    paidOffOn: null,
+    ...values,
+  });
+  const TAB: LocTabUnit[] = [
+    tabUnit("a", { stockNumber: "168072", model: 'RZR 900 50" - Zenith Blue', cost: 1616400, onLoc: false }),
+    tabUnit("b", { stockNumber: "8053120", unitYear: 2027, model: "Rngr 1000XP NS Ult - Army Green", cost: 3186100 }),
+    tabUnit("c", { stockNumber: "190700", unitYear: 2027, model: "Rngr 500 - Stealth Gray", cost: 994400 }),
+    tabUnit("c2", { stockNumber: "099837", model: "Spm 570 Trail - Sunset Red", cost: 1023300, onLoc: false }),
+    tabUnit("c3", { stockNumber: "99837", model: "Spm 570 Trail - Sunset Red", cost: 1023300, onLoc: false }),
+    tabUnit("d", { stockNumber: "098065", model: "Spm 570 Ult - Turbo Silver", cost: 1154400, onLoc: false, soldOn: "2026-10-01", paidOffOn: "2026-10-02" }),
+    tabUnit("e", { stockNumber: "333333", model: "Ranger 150", cost: 654200 }),
+    // Sold, still owed: on the list.
+    tabUnit("f", { vin: "4XARRU997V8071708", unitYear: 2027, model: "Rngr 1000 XP NSU - PPC", cost: 3221500, soldOn: "2026-11-01" }),
+  ];
+
+  test("each row's fate, each section on the sheet and on the tab, and why they differ", () => {
+    const plan = planLocImport(SHEET, 0, locColumns(SHEET[0]), { section: "loc" });
+    const balance = balanceWithLoc(plan.units, TAB);
+    const fate = (stock: string) => {
+      const row = plan.units.find((unit) => unit.stockNumber === stock);
+      assert.ok(row);
+      const found = balance.fates.get(row);
+      return [found?.fate, found?.units.map((unit) => unit.id)];
+    };
+    assert.deepEqual(fate("168072"), ["already", ["a"]]);
+    // Its stock # the one the tab's VIN gives; the tab has it on the LOC, the sheet as ours.
+    assert.deepEqual(fate("8071708"), ["already", ["f"]]);
+    assert.deepEqual(fate("099837"), ["already", ["c2", "c3"]]);
+    assert.deepEqual(fate("098065"), ["sold", ["d"]]);
+    assert.deepEqual(fate("8058691"), ["new", []]);
+    assert.deepEqual(balance.counts, { new: 2, already: 5, sold: 1 });
+    assert.deepEqual(balance.compared, ["owned", "loc"]);
+    assert.deepEqual(balance.twice.map(({ row, units }) => [row.row, units.map((unit) => unit.id)]), [[8, ["c2", "c3"]]]);
+    assert.deepEqual(balance.notOnSheet.map((unit) => unit.id), ["e"]);
+    assert.deepEqual(balance.sold.map(({ row, unit }) => [row.row, unit.id]), [[7, "d"]]);
+    assert.deepEqual(balance.moved.map(({ row, unit }) => [row.row, unit.id]), [[9, "f"]]);
+    assert.deepEqual(balance.costs, []);
+    // The sheet, and the tab once the new ones are in (the sold one isn't).
+    assert.deepEqual(balance.sheet, plan.sections);
+    assert.deepEqual(balance.tab, {
+      owned: { units: 3, cost: 1616400 + 1023300 * 2 },
+      loc: { units: 6, cost: 3186100 + 2814400 + 994400 + 1375000 + 654200 + 3221500 },
+    });
+    assert.equal(balance.balanced, false);
+  });
+
+  test("balanced: the tab is the sheet; a cost that differs is said; a lender's list is the LOC's alone", () => {
+    const plan = planLocImport(SHEET, 0, locColumns(SHEET[0]), { section: "loc" });
+    const same = plan.units.map((unit, index) => tabUnit(`u${index}`, { ...unit }));
+    const balance = balanceWithLoc(plan.units, same);
+    assert.deepEqual(balance.counts, { new: 0, already: 8, sold: 0 });
+    assert.deepEqual(balance.tab, balance.sheet);
+    assert.equal(balance.balanced, true);
+    const dearer = balanceWithLoc(plan.units, same.map((unit) => (unit.stockNumber === "190700" ? { ...unit, cost: 1000000 } : unit)));
+    assert.deepEqual(dearer.costs.map(({ row, unit }) => [row.row, row.cost, unit.cost]), [[15, 994400, 1000000]]);
+    assert.equal(dearer.balanced, false);
+    // A lender's list has no units we own: only the LOC's are compared.
+    const lender = planLocImport(SHEET, 0, locColumns(SHEET[0]), { section: "loc" }).units.filter((unit) => unit.onLoc);
+    const onLoc = balanceWithLoc(lender, same);
+    assert.deepEqual(onLoc.compared, ["loc"]);
+    assert.deepEqual(onLoc.notOnSheet, []);
+    assert.equal(onLoc.balanced, true);
+  });
+
+  test("what the preview asks the tab for: the stock #s the units go by, their whole VINs, and whether any has neither", () => {
+    assert.deepEqual(locTabQuery([{ stockNumber: "097695", vin: null }, { stockNumber: null, vin: "4XARRU997V8071708" }, { stockNumber: null, vin: "SERIAL1" }]), {
+      stocks: ["97695", "8071708"],
+      vins: ["4XARRU997V8071708"],
+      alike: true,
+    });
   });
 });
 
@@ -588,7 +731,7 @@ describe("the LOC", () => {
     assert.equal(all.units.find((unit) => unit.stockNumber === "098065")?.model, "Spm 570 Ult - Turbo Silver");
     const [entry] = await systemDb.select().from(auditLog).where(eq(auditLog.targetId, importId));
     assert.equal(describeAuditEntry(entry).summary, "Imported units onto the LOC from LOC June 2020.xlsx");
-    assert.deepEqual(entry.details, { fileName: "LOC June 2020.xlsx", added: 8, already: 0, failed: 0, cost: 15385500 });
+    assert.deepEqual(entry.details, { fileName: "LOC June 2020.xlsx", added: 8, already: 0, sold: 0, failed: 0, cost: 15385500 });
     // Again: every stock # is on the list already.
     const again = await importLocUnits(shop, { importId: randomUUID(), fileName: "LOC June 2020.xlsx", units: plan.units });
     assert.ok("outcomes" in again && again.outcomes.every((outcome) => outcome.result === "already"));
@@ -599,6 +742,74 @@ describe("the LOC", () => {
     assert.deepEqual(odd.outcomes.map((outcome) => outcome.result), ["failed", "added", "failed"]);
     assert.ok("error" in (await importLocUnits(shop, { importId: "nope", fileName: "x", units: plan.units })));
     assert.ok("error" in (await importLocUnits(shop, { importId: randomUUID(), fileName: "x", units: Array.from({ length: 501 }, () => plan.units[0]) })));
+  });
+
+  test("importing never adds a unit the tab has: a zero dropped, the stock # a VIN gives, sold and paid off, or alike with neither", async () => {
+    const shop = await createManager(`ld${suffix}`);
+    const units = (rows: Record<string, unknown>[]) => rows.map((values, index) => ({ row: index + 2, model: "Spm 110 - Blue", unitYear: 2026, cost: 376400, onLoc: true, condition: "new", ...values }));
+    const results = async (rows: Record<string, unknown>[], importId = randomUUID()) => {
+      const done = await importLocUnits(shop, { importId, fileName: "x", units: units(rows) });
+      assert.ok("outcomes" in done, JSON.stringify(done));
+      return done.outcomes.map((outcome) => outcome.result);
+    };
+    const count = async () => (await systemDb.select({ id: locUnits.id }).from(locUnits).where(eq(locUnits.shopId, shop.shop.id))).length;
+    const sold = await add(shop, { stockNumber: "097695", model: "Spm 110 - Blue", cost: "3764" });
+    assert.deepEqual(await markLocUnits(shop, { ids: [sold], mark: "sold", on: "2026-11-01" }), { marked: 1, skipped: 0, stillOwed: 1 });
+    await markLocUnits(shop, { ids: [sold], mark: "paid", on: "2026-11-02" });
+    await add(shop, { stockNumber: "098088", model: "Spm 110 - Velocity Blue", cost: "3764" });
+    await add(shop, { stockNumber: "", vin: "4XARRU997V8071708", unitYear: "2027", model: "Rngr 1000 XP NSU - PPC", cost: "32215", section: "owned" });
+    assert.equal(await count(), 3);
+    const importId = randomUUID();
+    assert.deepEqual(
+      await results([
+        { stockNumber: "097695" },
+        { stockNumber: "97695" },
+        { stockNumber: "98088" },
+        { stockNumber: "8071708", unitYear: 2027, model: "Rngr 1000 XP NSU - PPC", cost: 3221500 },
+        { stockNumber: "190700" },
+        { stockNumber: "0190700" },
+      ], importId),
+      ["sold", "sold", "already", "already", "added", "already"],
+    );
+    assert.equal(await count(), 4);
+    // Two alike with no stock # or VIN are two units; again, neither's added.
+    const phoenix = { model: "Phoenix 200 - Gray", cost: 469400, freeFloorEnds: "2026-10-11" };
+    assert.deepEqual(await results([phoenix, phoenix]), ["added", "added"]);
+    assert.deepEqual(await results([phoenix, phoenix, phoenix]), ["already", "already", "added"]);
+    assert.equal(await count(), 7);
+    const [entry] = await systemDb.select().from(auditLog).where(eq(auditLog.targetId, importId));
+    assert.deepEqual(entry.details, { fileName: "x", added: 1, already: 3, sold: 2, failed: 0, cost: 376400 });
+    assert.ok(describeAuditEntry(entry).facts.some((fact) => fact.label === "Sold already, left out" && fact.value === "2"));
+  });
+
+  test("the preview's look at the tab: its list, and the sold units a sheet's could be; and it says what importing does", async () => {
+    const shop = await createManager(`lp${suffix}`);
+    const plan = planLocImport(SHEET, 0, locColumns(SHEET[0]), { section: "loc" });
+    const first = await importLocUnits(shop, { importId: randomUUID(), fileName: "LOC.xlsx", units: plan.units.slice(0, 4) });
+    assert.ok("outcomes" in first);
+    const [gone] = (await list(shop)).units.filter((unit) => unit.stockNumber === "098065").map((unit) => unit.id);
+    await markLocUnits(shop, { ids: [gone], mark: "sold", on: "2026-11-01" });
+    // Long gone and nothing like the sheet's: not asked for.
+    const other = await add(shop, { stockNumber: "555555", section: "owned" });
+    await markLocUnits(shop, { ids: [other], mark: "sold", on: "2026-11-01" });
+    const tab = await locTabForImport(shop.shop.id, locTabQuery(plan.units));
+    assert.ok(Array.isArray(tab), JSON.stringify(tab));
+    // On the list, and the sold one the sheet still has; not the other.
+    assert.deepEqual(tab.map((unit) => unit.stockNumber).sort(), ["098065", "099837", "168072", "8071708"]);
+    // What the preview says is what the import does.
+    const balance = balanceWithLoc(plan.units, tab);
+    const done = await importLocUnits(shop, { importId: randomUUID(), fileName: "LOC.xlsx", units: plan.units });
+    assert.ok("outcomes" in done);
+    assert.deepEqual(
+      done.outcomes.map((outcome) => outcome.result),
+      plan.units.map((unit) => ({ new: "added", already: "already", sold: "sold" })[balance.fates.get(unit)?.fate ?? "new"]),
+    );
+    assert.deepEqual(balance.counts, { new: 4, already: 3, sold: 1 });
+    // Another shop's units are never found; what isn't a query isn't run.
+    const elsewhere = await createManager(`lq${suffix}`);
+    assert.deepEqual(await locTabForImport(elsewhere.shop.id, locTabQuery(plan.units)), []);
+    assert.ok("error" in (await locTabForImport(shop.shop.id, { stocks: "168072", vins: [] })));
+    assert.ok("error" in (await locTabForImport(shop.shop.id, { stocks: ["x".repeat(21)], vins: [] })));
   });
 
   test("a unit the NUSR has sold is shown beside it, and marked sold on the sale's day", async () => {

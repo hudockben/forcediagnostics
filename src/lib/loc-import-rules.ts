@@ -8,10 +8,14 @@
 // a unit, "here down we owe on LOC") puts that unit and the ones under it
 // on the LOC; units above any mark go where the page says. Its totals and
 // the lines about them ("this amt MUST always balance with", "Grand
-// Total", "L/S account # 32400") aren't units. A unit whose stock # is on
-// the list already is left as it is, so the same file, or the lender's
-// next list, adds only what's new. No server imports, so the browser plans
-// an import the way the server checks it.
+// Total", "L/S account # 32400") aren't units, but its totals are checked
+// against its units. A unit the LOC tab has already (sameLocUnit: by its
+// stock #, zeros or not, its VIN, or the stock # its VIN gives) is left as
+// it is, and one the tab has sold and paid off isn't brought back, so the
+// same file, or the lender's next list, adds only what's new. Before
+// anything's sent, the sheet is balanced with the tab (balanceWithLoc). No
+// server imports, so the browser plans an import the way the server
+// checks it.
 
 import { headingKey, parseImportDate } from "@/lib/customer-import-rules";
 import {
@@ -20,15 +24,18 @@ import {
   checkLocUnit,
   cleanStockNumber,
   floorDateLooksOff,
+  LOC_SECTION_LABELS,
+  LOC_SECTIONS,
   locUnitLabel,
+  sectionOf,
   splitModelYear,
-  stockKey,
+  stockFromVin,
   type LocSection,
   type LocUnitFields,
   type LocValueKey,
   type Tally,
 } from "@/lib/loc-rules";
-import { cleanVin, formatDay, guessCategory, line, parseMoney } from "@/lib/nusr-rules";
+import { cleanVin, formatDay, formatMoney, guessCategory, line, parseMoney, type Cents } from "@/lib/nusr-rules";
 
 export const LOC_IMPORT_FIELDS = ["model", "stockNumber", "freeFloorEnds", "cost", "vin", "unitYear", "category", "condition", "receivedOn", "notes"] as const;
 export type LocImportField = (typeof LOC_IMPORT_FIELDS)[number];
@@ -168,8 +175,12 @@ export function planLocImport(rows: string[][], headerRow: number, mapping: (Loc
 
   const units: LocImportRow[] = [];
   const notes: LocImportNote[] = [];
-  const seen = new Map<string, number>();
+  const earlier = locUnitIndex<LocImportRow>();
   const sections: Record<LocSection, Tally> = { owned: { units: 0, cost: 0 }, loc: { units: 0, cost: 0 } };
+  // The sheet's own totals: each section's (the first amount under its
+  // units, with words or without) and the Grand Total, checked against its
+  // units below.
+  const stated: Partial<Record<LocSection | "grand", { row: number; cents: Cents }>> = {};
   let section = first;
   let rowsRead = 0;
   for (let index = headerRow + 1; index < rows.length; index++) {
@@ -179,7 +190,6 @@ export function planLocImport(rows: string[][], headerRow: number, mapping: (Loc
     // A section's mark, on a row of its own or beside its first unit.
     if (cells.some((cell) => WE_OWN.test(cell))) section = "owned";
     else if (cells.some((cell) => ON_LOC.test(cell))) section = "loc";
-    if (cells.some((cell, column) => unitColumns.has(column) && TOTAL_LINE.test(cell))) continue;
     const get = (field: LocImportField) => {
       const value = cells[columns.get(field) ?? -1] ?? "";
       return isMark(value) ? "" : value;
@@ -190,8 +200,16 @@ export function planLocImport(rows: string[][], headerRow: number, mapping: (Loc
     const vinText = get("vin");
     const floorText = get("freeFloorEnds");
     // A unit has a model or a stock #, and something more than words: a
-    // spacer, a sum under a column or a line about the account isn't one.
-    if (!modelText && !stockText && !vinText) continue;
+    // total, a spacer, a sum under a column or a line about the account
+    // isn't one.
+    if (cells.some((cell, column) => unitColumns.has(column) && TOTAL_LINE.test(cell)) || (!modelText && !stockText && !vinText)) {
+      const amount = parseMoney(costText);
+      if ("cents" in amount && amount.cents !== null) {
+        const which = cells.some((cell) => /\bgrand\b/i.test(cell)) ? "grand" : section;
+        if (!stated[which] && (which === "grand" || sections[which].units > 0)) stated[which] = { row, cents: amount.cents };
+      }
+      continue;
+    }
     if (!stockText && !costText && !vinText && !floorText) continue;
     rowsRead++;
     if (rowsRead > MAX_LOC_IMPORT_ROWS) {
@@ -273,22 +291,48 @@ export function planLocImport(rows: string[][], headerRow: number, mapping: (Loc
       continue;
     }
     const unit = checked.unit;
-    if (unit.stockNumber) {
-      const earlier = seen.get(stockKey(unit.stockNumber));
-      if (earlier) {
-        note(`Stock # ${unit.stockNumber} is on row ${earlier} too: this row is left out.`, true);
-        continue;
-      }
-      seen.set(stockKey(unit.stockNumber), row);
+    // The same unit on an earlier row: by its stock # (zeros or not), its
+    // VIN, or the stock # a VIN gives. Two units with neither can be alike.
+    const [twin] = earlier.same(unit);
+    if (twin) {
+      note(`${twinWords(unit, twin)}: this row is left out.`, true);
+      continue;
     }
     if (floorDateLooksOff(unit.unitYear, unit.freeFloorEnds)) {
       note(`Free floor ends ${formatDay(unit.freeFloorEnds)}, before a ${unit.unitYear} could have come in: check the year.`);
     }
-    units.push({ ...unit, row });
+    const imported = { ...unit, row };
+    earlier.add(imported);
+    units.push(imported);
     sections[section].units++;
     sections[section].cost += unit.cost;
   }
+  // A total of the sheet's that isn't what its units come to: a SUM that
+  // stops short of the rows (the shop's WE OWN total did), or a unit left
+  // out above.
+  const checkTotal = (total: { row: number; cents: Cents } | undefined, what: string, tally: Tally) => {
+    if (!total || total.cents === tally.cost) return;
+    const gap = tally.cost - total.cents;
+    notes.push({
+      row: total.row,
+      message: `The sheet's ${what} is ${formatMoney(total.cents)}, but its ${plural(tally.units, "unit", "units")} come to ${formatMoney(tally.cost)} (${formatMoney(Math.abs(gap))} ${gap > 0 ? "more" : "less"}): check what its SUM adds up.`,
+      skipped: false,
+    });
+  };
+  for (const each of LOC_SECTIONS) checkTotal(stated[each], `${LOC_SECTION_LABELS[each]} total`, sections[each]);
+  checkTotal(stated.grand, "Grand Total", { units: sections.owned.units + sections.loc.units, cost: sections.owned.cost + sections.loc.cost });
   return { units, notes, rowsRead, sections };
+}
+
+const plural = (count: number, one: string, many: string) => `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;
+
+// Why a row is the unit on an earlier one, for its note.
+function twinWords(unit: LocUnitFields, twin: LocImportRow): string {
+  const vin = wholeVin(unit);
+  if (vin && vin === wholeVin(twin)) return `VIN ${vin} is on row ${twin.row} too`;
+  if (unit.stockNumber && twin.stockNumber) return `Stock # ${unit.stockNumber} is on row ${twin.row} too${twin.stockNumber === unit.stockNumber ? "" : ` (as ${twin.stockNumber})`}`;
+  if (unit.stockNumber) return `Stock # ${unit.stockNumber} is the one row ${twin.row}'s VIN gives`;
+  return `This row's VIN gives stock # ${stockOf(unit)}, which is on row ${twin.row}`;
 }
 
 // A unit of an import as the server checks it, from what the browser
@@ -312,8 +356,185 @@ export function importedUnitInput(entry: unknown): Partial<Record<LocValueKey, u
 }
 
 // What the server did with each unit of an import batch: added, on the
-// list already (by its stock # or VIN), or left out.
-export type LocImportOutcome = { row: number; result: "added" | "already" | "failed"; error: string | null };
+// list already (sameLocUnit), sold already (and paid off: not brought
+// back), or left out as it isn't a unit.
+export type LocImportOutcome = { row: number; result: "added" | "already" | "sold" | "failed"; error: string | null };
 
 // What a unit is, for the preview and the report: "2026 RZR 900 · 168072".
 export const importedLabel = (unit: LocImportRow) => [locUnitLabel(unit), unit.stockNumber].filter(Boolean).join(" · ");
+
+// --- The same unit -------------------------------------------------------------------
+
+// A stock # as two are compared: without case, and one of digits without
+// its leading zeros (Excel drops them, so 97695 is 097695).
+export const stockMatchKey = (stockNumber: string) => (/^\d+$/.test(stockNumber) ? stockNumber.replace(/^0+/, "") : stockNumber.toLowerCase());
+
+type UnitIds = Pick<LocUnitFields, "stockNumber" | "vin">;
+const wholeVin = (unit: UnitIds) => (unit.vin?.length === 17 ? unit.vin : null);
+// The stock # a unit goes by: its own, or the one its whole VIN gives.
+const stockOf = (unit: UnitIds) => unit.stockNumber ?? stockFromVin(unit.vin);
+
+// Whether two units are one: the same whole VIN; both with a stock #, the
+// same one (zeros or not: two units on the list never share one); or, one
+// without a stock #, the stock # its VIN gives, unless both have whole VINs
+// that differ. As the Unit List finds a unit on the LOC (isLocUnitOf).
+export function sameLocUnit(a: UnitIds, b: UnitIds): boolean {
+  const [aVin, bVin] = [wholeVin(a), wholeVin(b)];
+  if (aVin && aVin === bVin) return true;
+  if (a.stockNumber && b.stockNumber) return stockMatchKey(a.stockNumber) === stockMatchKey(b.stockNumber);
+  if (aVin && bVin) return false;
+  const [aStock, bStock] = [stockOf(a), stockOf(b)];
+  return aStock !== null && bStock !== null && stockMatchKey(aStock) === stockMatchKey(bStock);
+}
+
+// What a unit can be found by: the stock # it goes by and its whole VIN.
+// One with neither is known by what the sheet says of it instead.
+const findKeys = (unit: UnitIds): string[] => {
+  const stock = stockOf(unit);
+  const vin = wholeVin(unit);
+  return [...(stock ? [`s:${stockMatchKey(stock)}`] : []), ...(vin ? [`v:${vin}`] : [])];
+};
+type Known = UnitIds & Pick<LocUnitFields, "unitYear" | "model" | "cost" | "freeFloorEnds">;
+const looksKey = (unit: Known) => JSON.stringify([unit.unitYear, unit.model.toLowerCase(), unit.cost, unit.freeFloorEnds, unit.vin]);
+
+// Units to find others among: `same` gives the ones a unit is (sameLocUnit),
+// `alike` the ones with no stock # or whole VIN that look as it does (the
+// same year, model, cost, free floor and serial, if any).
+export function locUnitIndex<T extends Known>(units: Iterable<T> = []) {
+  const byKey = new Map<string, T[]>();
+  const byLooks = new Map<string, T[]>();
+  const put = (into: Map<string, T[]>, key: string, unit: T) => {
+    const list = into.get(key);
+    if (list) list.push(unit);
+    else into.set(key, [unit]);
+  };
+  const add = (unit: T) => {
+    const keys = findKeys(unit);
+    if (keys.length === 0) put(byLooks, looksKey(unit), unit);
+    for (const key of keys) put(byKey, key, unit);
+  };
+  for (const unit of units) add(unit);
+  return {
+    add,
+    same: (unit: Known): T[] => [...new Set(findKeys(unit).flatMap((key) => byKey.get(key) ?? []))].filter((other) => sameLocUnit(unit, other)),
+    alike: (unit: Known): T[] => (findKeys(unit).length > 0 ? [] : (byLooks.get(looksKey(unit)) ?? [])),
+  };
+}
+export type LocUnitIndex<T extends Known> = ReturnType<typeof locUnitIndex<T>>;
+
+// --- Against the LOC tab ---------------------------------------------------------------
+
+// A unit the LOC tab has: on the list, or sold and paid off (gone).
+export type LocTabUnit = Pick<LocUnitFields, "stockNumber" | "vin" | "unitYear" | "model" | "cost" | "freeFloorEnds" | "onLoc" | "soldOn" | "paidOffOn"> & { id: string };
+
+// On the list: in stock, or sold and still owed on the LOC.
+export const onTheList = (unit: Pick<LocUnitFields, "soldOn" | "onLoc">) => unit.soldOn === null || unit.onLoc;
+
+// What importing a unit does: adds it (new to the tab), leaves it as it is
+// (on the list already), or leaves it out (the tab has it sold, and paid
+// off if it was on the LOC: an old sheet doesn't bring it back).
+export type LocFate = "new" | "already" | "sold";
+export const LOC_FATE_LABELS: Record<LocFate, string> = { new: "New: added", already: "On the LOC already", sold: "Sold already" };
+
+// The tab's units an import's unit is, and so its fate. A unit with no
+// stock # or whole VIN is one alike the tab has that no earlier row took
+// (taken: their ids), on the list first, so two alike units in a sheet
+// stay two and the sheet again adds neither.
+export function fateOnLoc<T extends LocTabUnit>(index: LocUnitIndex<T>, unit: Known, taken: Set<string>): { fate: LocFate; units: T[] } {
+  let found = index.same(unit);
+  if (found.length === 0) {
+    const alike = index.alike(unit).filter((other) => !taken.has(other.id));
+    const pick = alike.find(onTheList) ?? alike[0];
+    if (pick) {
+      taken.add(pick.id);
+      found = [pick];
+    }
+  }
+  const listed = found.filter(onTheList);
+  if (listed.length > 0) return { fate: "already", units: listed };
+  return found.length > 0 ? { fate: "sold", units: found } : { fate: "new", units: [] };
+}
+
+// What the preview asks the server for, so it finds every unit of the tab
+// an import's units could be (with the ones on the list): the stock #s
+// they go by (as stockMatchKey has them) and their whole VINs, and whether
+// any has neither.
+export type LocTabQuery = { stocks: string[]; vins: string[]; alike: boolean };
+export const MAX_LOC_TAB_KEYS = MAX_LOC_IMPORT_ROWS;
+export function locTabQuery(units: readonly UnitIds[]): LocTabQuery {
+  const stocks = new Set<string>();
+  const vins = new Set<string>();
+  let alike = false;
+  for (const unit of units) {
+    const stock = stockOf(unit);
+    const vin = wholeVin(unit);
+    if (stock) stocks.add(stockMatchKey(stock));
+    if (vin) vins.add(vin);
+    if (!stock && !vin) alike = true;
+  }
+  return { stocks: [...stocks], vins: [...vins], alike };
+}
+
+// The sheet balanced with the LOC tab, before anything's imported: each
+// row's fate, each section's units and cost on the sheet and on the tab
+// once the new ones are in, and why they differ. A section the sheet has
+// no units in (a lender's list has none we own) isn't compared.
+export type LocBalance = {
+  fates: Map<LocImportRow, { fate: LocFate; units: LocTabUnit[] }>;
+  counts: Record<LocFate, number>;
+  sheet: Record<LocSection, Tally>;
+  tab: Record<LocSection, Tally>;
+  compared: LocSection[];
+  // A row the tab has more than once: the copies to remove.
+  twice: { row: LocImportRow; units: LocTabUnit[] }[];
+  // On the tab's list, and no row of the sheet.
+  notOnSheet: LocTabUnit[];
+  // On the sheet, sold (and paid off) on the tab.
+  sold: { row: LocImportRow; unit: LocTabUnit }[];
+  // In the other section on the tab (paid off on one, not the other).
+  moved: { row: LocImportRow; unit: LocTabUnit }[];
+  // At another cost on the tab.
+  costs: { row: LocImportRow; unit: LocTabUnit }[];
+  balanced: boolean;
+};
+
+export function balanceWithLoc(units: readonly LocImportRow[], tab: readonly LocTabUnit[]): LocBalance {
+  const index = locUnitIndex(tab);
+  const taken = new Set<string>();
+  const fates = new Map<LocImportRow, { fate: LocFate; units: LocTabUnit[] }>();
+  const counts: Record<LocFate, number> = { new: 0, already: 0, sold: 0 };
+  const sheet: Record<LocSection, Tally> = { owned: { units: 0, cost: 0 }, loc: { units: 0, cost: 0 } };
+  const tally: Record<LocSection, Tally> = { owned: { units: 0, cost: 0 }, loc: { units: 0, cost: 0 } };
+  const count = (into: Tally, cost: Cents) => {
+    into.units++;
+    into.cost += cost;
+  };
+  const matched = new Set<string>();
+  const balance: Omit<LocBalance, "fates" | "counts" | "sheet" | "tab" | "compared" | "balanced"> = { twice: [], notOnSheet: [], sold: [], moved: [], costs: [] };
+  for (const row of units) {
+    const found = fateOnLoc(index, row, taken);
+    fates.set(row, found);
+    counts[found.fate]++;
+    count(sheet[sectionOf(row)], row.cost);
+    // Once imported, a new one's on the tab as the sheet has it.
+    if (found.fate === "new") count(tally[sectionOf(row)], row.cost);
+    if (found.fate === "sold") balance.sold.push({ row, unit: found.units[0] });
+    if (found.fate !== "already") continue;
+    for (const unit of found.units) matched.add(unit.id);
+    if (found.units.length > 1) balance.twice.push({ row, units: found.units });
+    const [unit] = found.units;
+    if (unit.onLoc !== row.onLoc) balance.moved.push({ row, unit });
+    else if (unit.cost !== row.cost) balance.costs.push({ row, unit });
+  }
+  const compared = LOC_SECTIONS.filter((each) => sheet[each].units > 0);
+  for (const unit of tab) {
+    if (!onTheList(unit) || !compared.includes(sectionOf(unit))) continue;
+    count(tally[sectionOf(unit)], unit.cost);
+    if (!matched.has(unit.id)) balance.notOnSheet.push(unit);
+  }
+  const balanced = compared.every((each) => sheet[each].units === tally[each].units && sheet[each].cost === tally[each].cost) && balance.twice.length === 0 && balance.moved.length === 0;
+  return { fates, counts, sheet, tab: tally, compared, ...balance, balanced };
+}
+
+// What a tab's unit is, for the balance: "2026 RZR 900 · 168072".
+export const tabUnitLabel = (unit: Pick<LocTabUnit, "unitYear" | "model" | "stockNumber">) => [locUnitLabel(unit), unit.stockNumber].filter(Boolean).join(" · ");

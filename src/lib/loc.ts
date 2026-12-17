@@ -6,8 +6,19 @@ import { withShop, type ShopTransaction } from "@/db";
 import { auditLog, locUnits, unitSales, users } from "@/db/schema";
 import { containsPattern, listSearchWords } from "@/lib/diagnose-list-rules";
 import { isUuid } from "@/lib/diagnose-rules";
-import { MAX_LOC_IMPORT_BATCH, importedUnitInput, type LocImportOutcome } from "@/lib/loc-import-rules";
 import {
+  MAX_LOC_IMPORT_BATCH,
+  MAX_LOC_TAB_KEYS,
+  fateOnLoc,
+  importedUnitInput,
+  locTabQuery,
+  locUnitIndex,
+  type LocImportOutcome,
+  type LocTabQuery,
+  type LocTabUnit,
+} from "@/lib/loc-import-rules";
+import {
+  LOC_LIMITS,
   LOC_SECTION_LABELS,
   MAX_LOC_MARKED,
   SOON_DAYS,
@@ -18,7 +29,6 @@ import {
   nusrSaleFor,
   sectionOf,
   stockFromVin,
-  stockKey,
   tradeInUnit,
   type LocFilters,
   type LocMark,
@@ -485,12 +495,84 @@ export async function removeLocUnit(actor: CurrentUser, id: string): Promise<{ o
   });
 }
 
+// --- Importing -----------------------------------------------------------------------
+
+// A stock # as stockMatchKey has it (without case; digits without their
+// leading zeros), in SQL.
+const stockMatchSql = (stock: SQL) => sql`(case when ${stock} ~ '^[0-9]+$' then ltrim(${stock}, '0') else lower(${stock}) end)`;
+// The stock # a whole VIN gives (stockFromVin), in SQL.
+const vinStockSql = sql`substring(right(${locUnits.vin}, 7) from '[0-9]+$')`;
+const textArray = (values: readonly string[]) =>
+  sql`array[${sql.join(
+    values.map((value) => sql`${value}`),
+    sql`, `,
+  )}]::text[]`;
+
+const tabColumns = {
+  id: locUnits.id,
+  stockNumber: locUnits.stockNumber,
+  vin: locUnits.vin,
+  unitYear: locUnits.unitYear,
+  model: locUnits.model,
+  cost: locUnits.costCents,
+  freeFloorEnds: locUnits.freeFloorEnds,
+  onLoc: locUnits.onLoc,
+  paidOffOn: locUnits.paidOffOn,
+  soldOn: locUnits.soldOn,
+};
+
+// The LOC tab's units an import's could be (see locTabQuery), with every
+// unit on the list: by the stock # they go by (zeros or not, or the one a
+// VIN gives), their whole VIN, or for units with neither, each unit with
+// neither. Sold and paid off ones too, so an old sheet doesn't bring one
+// back.
+async function locTabUnits(tx: ShopTransaction, query: LocTabQuery): Promise<LocTabUnit[]> {
+  const { stocks, vins, alike } = query;
+  return tx
+    .select(tabColumns)
+    .from(locUnits)
+    .where(
+      or(
+        ON_THE_LIST,
+        stocks.length > 0 ? sql`${stockMatchSql(sql`${locUnits.stockNumber}`)} = any(${textArray(stocks)})` : undefined,
+        vins.length > 0 ? inArray(locUnits.vin, vins) : undefined,
+        stocks.length > 0
+          ? and(isNull(locUnits.stockNumber), sql`length(${locUnits.vin}) = 17`, sql`${stockMatchSql(vinStockSql)} = any(${textArray(stocks)})`)
+          : undefined,
+        alike ? and(isNull(locUnits.stockNumber), sql`(${locUnits.vin} is null or length(${locUnits.vin}) <> 17)`) : undefined,
+      ),
+    )
+    .orderBy(asc(locUnits.createdAt), asc(locUnits.id));
+}
+
+// What the browser asked to check, checked: stock #s (as stockMatchKey has
+// them) and whole VINs, up to MAX_LOC_TAB_KEYS of each.
+function readTabQuery(input: unknown): LocTabQuery | null {
+  const value = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  const list = (entries: unknown, longest: number) =>
+    Array.isArray(entries) && entries.length <= MAX_LOC_TAB_KEYS && entries.every((entry) => typeof entry === "string" && entry.length <= longest) ? (entries as string[]) : null;
+  const stocks = list(value.stocks, LOC_LIMITS.stockNumber);
+  const vins = list(value.vins, 17);
+  return stocks && vins ? { stocks, vins, alike: value.alike === true } : null;
+}
+
+// For the import's preview, before anything's sent: the units on the LOC
+// tab's list, and any sold one an import's units could be, so the browser
+// says what's new and balances the sheet with the tab (balanceWithLoc).
+export async function locTabForImport(shopId: string, input: unknown): Promise<LocTabUnit[] | { error: string }> {
+  const query = readTabQuery(input);
+  if (!query) return { error: "Those units couldn't be checked. Reload the page and try again." };
+  return withShop(shopId, (tx) => locTabUnits(tx, query));
+}
+
 // Saves one batch of an import. Each unit is checked as the form checks
-// it; one whose stock # (without case) or whole VIN is on the list
-// already is left as it is, so importing the same sheet again, or the
-// lender's next list, adds only what's new. One import at a time per shop
-// (a lock to the end of the batch). The batch is recorded in audit_log as
-// loc_units.imported, with its counts.
+// it; one the tab has on its list already (sameLocUnit: by its stock #,
+// zeros or not, its whole VIN, or the stock # its VIN gives; one with
+// neither, by a unit alike, each taken once) is left as it is, and one the
+// tab has sold and paid off is left out, so importing the same sheet
+// again, an old one, or the lender's next list, adds only what's new. One
+// import at a time per shop (a lock to the end of the batch). The batch is
+// recorded in audit_log as loc_units.imported, with its counts.
 export async function importLocUnits(
   actor: CurrentUser,
   input: { importId: unknown; fileName: unknown; units: unknown },
@@ -507,9 +589,9 @@ export async function importLocUnits(
 
   return withShop(actor.shop.id, async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('loc-import'), hashtext(${actor.shop.id}))`);
-    const onList = await tx.select({ stockNumber: locUnits.stockNumber, vin: locUnits.vin }).from(locUnits).where(ON_THE_LIST);
-    const stocks = new Set(onList.flatMap((unit) => (unit.stockNumber ? [stockKey(unit.stockNumber)] : [])));
-    const vins = new Set(onList.flatMap((unit) => (unit.vin?.length === 17 ? [unit.vin] : [])));
+    const units = checked.flatMap((entry) => ("unit" in entry.unit ? [entry.unit.unit] : []));
+    const index = locUnitIndex(await locTabUnits(tx, locTabQuery(units)));
+    const taken = new Set<string>();
     const outcomes: LocImportOutcome[] = [];
     const added: (typeof locUnits.$inferInsert)[] = [];
     for (const entry of checked) {
@@ -517,14 +599,19 @@ export async function importLocUnits(
         outcomes.push({ row: entry.row, result: "failed", error: entry.unit.error });
         continue;
       }
-      // Sold and paid off, a unit isn't the LOC's any more: it isn't imported.
+      // Imported, a unit is in stock: when it sells or is paid off is the
+      // tab's to mark.
       const unit = { ...entry.unit.unit, soldOn: null, paidOffOn: null };
-      if ((unit.stockNumber && stocks.has(stockKey(unit.stockNumber))) || (unit.vin?.length === 17 && vins.has(unit.vin))) {
-        outcomes.push({ row: entry.row, result: "already", error: null });
+      const { fate } = fateOnLoc(index, unit, taken);
+      if (fate !== "new") {
+        outcomes.push({ row: entry.row, result: fate, error: null });
         continue;
       }
-      if (unit.stockNumber) stocks.add(stockKey(unit.stockNumber));
-      if (unit.vin?.length === 17) vins.add(unit.vin);
+      // A later unit of the batch with its stock # or VIN is this one; one
+      // with neither alike it is a unit of its own (it's taken).
+      const id = `row-${added.length}`;
+      index.add({ ...unit, id });
+      taken.add(id);
       added.push({ ...toColumns(unit), shopId: actor.shop.id, createdByUserId: actor.id });
       outcomes.push({ row: entry.row, result: "added", error: null });
     }
@@ -534,6 +621,7 @@ export async function importLocUnits(
       fileName,
       added: added.length,
       already: count("already"),
+      sold: count("sold"),
       failed: count("failed"),
       cost: added.reduce((sum, unit) => sum + (unit.costCents ?? 0), 0),
     });

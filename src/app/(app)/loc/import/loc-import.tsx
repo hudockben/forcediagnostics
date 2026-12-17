@@ -1,38 +1,49 @@
 "use client";
 
 import Link from "next/link";
-import { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { Badge, Notice } from "@/components/app/ui";
 import { inputBaseClass, labelClass, primaryLinkClass, secondaryButtonClass } from "@/components/hud";
 import { parseCsv } from "@/lib/csv";
 import { pastedDelimiter, readSpreadsheet, reportCsv, type Sheet } from "@/lib/customer-import-rules";
 import {
+  LOC_FATE_LABELS,
   LOC_IMPORT_FIELDS,
   LOC_IMPORT_LABELS,
   MAX_LOC_IMPORT_BATCH,
+  balanceWithLoc,
   findLocHeader,
   importedLabel,
   locColumns,
+  locTabQuery,
   planLocImport,
+  tabUnitLabel,
+  type LocBalance,
+  type LocFate,
   type LocImportField,
   type LocImportNote,
   type LocImportOutcome,
+  type LocImportPlan,
   type LocImportRow,
+  type LocTabUnit,
 } from "@/lib/loc-import-rules";
-import { LOC_SECTION_LABELS, type LocSection } from "@/lib/loc-rules";
+import { LOC_SECTION_LABELS, sectionOf, type LocSection, type Tally } from "@/lib/loc-rules";
 import { formatDay, formatMoney } from "@/lib/nusr-rules";
 
-import { importLocUnitsAction } from "../actions";
+import { checkLocTabAction, importLocUnitsAction } from "../actions";
 
 // Importing units onto the LOC, in the browser: the shop's LOC sheet (or
 // the tab's own download, or the lender's list of units on the line) as a
 // file, or rows pasted from one. Each column is matched to a field by its
 // heading (and can be changed); the sheet's WE OWN and "we owe on LOC"
-// marks put each unit in its section. The preview shows what will be added
-// and what's noted, and Import sends them in batches. A unit whose stock #
-// is on the LOC already is left as it is, so the same file again, or the
-// lender's next list, adds only what's new.
+// marks put each unit in its section. The preview checks the LOC tab first
+// and says what's new, what's on it already and what it has sold, and
+// balances the sheet with the tab (what's on one and not the other, twice,
+// in the other section or at another cost); Import sends them in batches,
+// and the server checks each again. A unit the LOC has already is left as
+// it is, and one it's sold isn't brought back, so the same file again, or
+// the lender's next list, adds only what's new.
 
 type Loaded = { name: string; sheets: Sheet[] };
 type Run = {
@@ -67,6 +78,162 @@ function download(fileName: string, text: string) {
   link.download = fileName;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const FATE_TONES: Record<LocFate, "glow" | "neutral" | "trail"> = { new: "glow", already: "neutral", sold: "trail" };
+const SHOWN = 50;
+
+// A unit of the tab, opened in a new tab so the import stays as it is.
+function TabUnitLink({ unit, children }: { unit: LocTabUnit; children?: ReactNode }) {
+  return (
+    <a href={`/loc/${unit.id}`} target="_blank" rel="noopener" className="text-glow/90 hover:text-glow hover:underline">
+      {children ?? tabUnitLabel(unit)}
+    </a>
+  );
+}
+
+const RowNumber = ({ row }: { row: LocImportRow }) => <span className="font-mono text-xs text-ink-muted">Row {row.row}:</span>;
+
+// One reason the sheet and the tab differ, and the units it's about.
+function Differs({ title, help, items, data }: { title: string; help: string; items: ReactNode[]; data: string }) {
+  if (items.length === 0) return null;
+  return (
+    <div className="space-y-1" data-loc-balance-differs={data}>
+      <h4 className="text-sm font-medium text-ink">
+        {title} <span className="font-normal text-ink-muted">({items.length.toLocaleString("en-US")})</span>
+      </h4>
+      <p className="text-xs text-ink-muted">{help}</p>
+      <ul className="max-h-56 space-y-0.5 overflow-y-auto rounded-lg border border-white/10 bg-forest-950/40 p-3 text-sm text-ink">
+        {items.slice(0, SHOWN).map((item, index) => (
+          <li key={index}>{item}</li>
+        ))}
+        {items.length > SHOWN && <li className="text-ink-muted">And {plural(items.length - SHOWN, "more", "more")}.</li>}
+      </ul>
+    </div>
+  );
+}
+
+const tallyText = (tally: Tally) => `${formatMoney(tally.cost)} · ${plural(tally.units, "unit", "units")}`;
+const gapText = (sheet: Tally, tab: Tally) => {
+  if (sheet.units === tab.units && sheet.cost === tab.cost) return "—";
+  const cost = tab.cost - sheet.cost;
+  const units = tab.units - sheet.units;
+  return `${cost < 0 ? "−" : "+"}${formatMoney(Math.abs(cost))} · ${units > 0 ? "+" : units < 0 ? "−" : "±"}${plural(Math.abs(units), "unit", "units")}`;
+};
+
+// The sheet balanced with the LOC tab (balanceWithLoc): each section on
+// the sheet and on the tab once the new ones are in, and why they differ.
+function Balance({ balance }: { balance: LocBalance }) {
+  const rows = balance.compared.map((each) => ({ label: LOC_SECTION_LABELS[each], sheet: balance.sheet[each], tab: balance.tab[each] }));
+  if (rows.length > 1) {
+    const sum = (tallies: Tally[]) => ({ units: tallies.reduce((n, t) => n + t.units, 0), cost: tallies.reduce((n, t) => n + t.cost, 0) });
+    rows.push({ label: "Grand total", sheet: sum(rows.map((row) => row.sheet)), tab: sum(rows.map((row) => row.tab)) });
+  }
+  return (
+    <div className="space-y-4 rounded-lg border border-white/10 p-4" data-loc-balance={balance.balanced ? "balanced" : "differs"}>
+      <h3 className="text-sm font-semibold text-ink">Balanced with the LOC tab</h3>
+      <div className="-mx-4 overflow-x-auto">
+        <table className="w-full min-w-[36rem] text-sm">
+          <thead>
+            <tr className="border-b border-white/10 text-left text-xs text-ink-muted">
+              <th scope="col" className="py-2 pr-3 pl-4 font-medium">
+                <span className="sr-only">Section</span>
+              </th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">
+                This sheet
+              </th>
+              <th scope="col" className="px-3 py-2 text-right font-medium">
+                The LOC tab, once imported
+              </th>
+              <th scope="col" className="py-2 pr-4 pl-3 text-right font-medium">
+                Tab over sheet
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-white/10">
+            {rows.map((row) => (
+              <tr key={row.label}>
+                <th scope="row" className="py-2 pr-3 pl-4 text-left font-medium text-ink">
+                  {row.label}
+                </th>
+                <td className="px-3 py-2 text-right font-mono text-ink tabular-nums">{tallyText(row.sheet)}</td>
+                <td className="px-3 py-2 text-right font-mono text-ink tabular-nums">{tallyText(row.tab)}</td>
+                <td className={`py-2 pr-4 pl-3 text-right font-mono tabular-nums ${gapText(row.sheet, row.tab) === "—" ? "text-ink-muted" : "text-trail"}`}>{gapText(row.sheet, row.tab)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {balance.compared.length < 2 && (
+        <p className="text-xs text-ink-muted">This sheet has no units {balance.compared.includes("loc") ? "we own" : "on the LOC"}, so only {LOC_SECTION_LABELS[balance.compared[0] ?? "loc"]} is compared.</p>
+      )}
+      {balance.balanced ? (
+        <Notice tone="glow" live={false}>
+          Balanced: once imported, the LOC tab has every unit on this sheet, once, in the same section, and nothing else.
+        </Notice>
+      ) : (
+        <div className="space-y-4">
+          <Differs
+            data="twice"
+            title="On the LOC tab more than once"
+            help="The same unit, added twice (a stock # with and without its zero, or by its VIN once and its stock # once). Open each and remove the extra."
+            items={balance.twice.map(({ row, units }) => (
+              <>
+                <RowNumber row={row} /> {importedLabel(row)} is on the tab {units.length === 2 ? "twice" : `${units.length} times`}: stock #{" "}
+                {units.map((unit, index) => (
+                  <span key={unit.id}>
+                    {index > 0 && (index === units.length - 1 ? " and " : ", ")}
+                    <TabUnitLink unit={unit}>{unit.stockNumber ?? tabUnitLabel(unit)}</TabUnitLink>
+                  </span>
+                ))}
+              </>
+            ))}
+          />
+          <Differs
+            data="not-on-sheet"
+            title="On the LOC tab, not on this sheet"
+            help="Sold or paid off and not marked on the tab yet, added by hand or from the Unit List, or missing from the sheet."
+            items={balance.notOnSheet.map((unit) => (
+              <>
+                <TabUnitLink unit={unit} /> · {LOC_SECTION_LABELS[sectionOf(unit)]} · {formatMoney(unit.cost)}
+              </>
+            ))}
+          />
+          <Differs
+            data="sold"
+            title="On this sheet, sold on the LOC tab"
+            help="Left out: the tab has them sold (and paid off, if they were on the LOC). Take them off the sheet."
+            items={balance.sold.map(({ row, unit }) => (
+              <>
+                <RowNumber row={row} /> <TabUnitLink unit={unit} />, sold {formatDay(unit.soldOn)}
+                {unit.paidOffOn ? ` and paid off ${formatDay(unit.paidOffOn)}` : ""} on the tab
+              </>
+            ))}
+          />
+          <Differs
+            data="moved"
+            title="In the other section on the tab"
+            help="Paid off on one and not the other. Mark it paid off on the tab, or move it on the sheet."
+            items={balance.moved.map(({ row, unit }) => (
+              <>
+                <RowNumber row={row} /> <TabUnitLink unit={unit} />: {LOC_SECTION_LABELS[sectionOf(row)]} on the sheet, {LOC_SECTION_LABELS[sectionOf(unit)]} on the tab
+              </>
+            ))}
+          />
+          <Differs
+            data="costs"
+            title="At another cost on the tab"
+            help="Correct whichever is wrong: importing leaves the tab's as it is."
+            items={balance.costs.map(({ row, unit }) => (
+              <>
+                <RowNumber row={row} /> <TabUnitLink unit={unit} />: {formatMoney(row.cost)} on the sheet, {formatMoney(unit.cost)} on the tab
+              </>
+            ))}
+          />
+        </div>
+      )}
+    </div>
+  );
 }
 
 function Notes({ notes }: { notes: LocImportNote[] }) {
@@ -112,6 +279,35 @@ export function LocImport() {
   const plan = useMemo(() => (loaded ? planLocImport(rows, headerRow, plannedMapping, { section }) : null), [loaded, rows, headerRow, plannedMapping, section]);
   const running = run?.state === "running";
   const ready = mapping.includes("model") && mapping.includes("cost");
+
+  // What the LOC tab has of the plan's units (and every unit on its list),
+  // asked for once the plan settles, so the preview says what's new and
+  // balances the sheet with the tab before anything is sent. The server
+  // checks again as it saves.
+  const [tabCheck, setTabCheck] = useState<{ plan: LocImportPlan; tab: LocTabUnit[] } | { plan: LocImportPlan; error: string } | null>(null);
+  const checkable = plan !== null && ready && plan.units.length > 0 && plannedMapping === mapping;
+  useEffect(() => {
+    if (!plan || !checkable) return;
+    let cancelled = false;
+    void checkLocTabAction(locTabQuery(plan.units))
+      .catch(() => ({ error: "The connection dropped." }))
+      .then((result) => {
+        if (!cancelled) setTabCheck("error" in result ? { plan, error: result.error } : { plan, tab: result.tab });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [plan, checkable]);
+  const currentCheck = tabCheck?.plan === plan ? tabCheck : null;
+  const checking = checkable && currentCheck === null;
+  const balance = useMemo(() => (plan && currentCheck && "tab" in currentCheck ? balanceWithLoc(plan.units, currentCheck.tab) : null), [plan, currentCheck]);
+  const fresh = useMemo(() => (plan && balance ? plan.units.filter((unit) => balance.fates.get(unit)?.fate === "new") : []), [plan, balance]);
+  // A few of them for the preview: what's new first, once the tab's been checked.
+  const preview = useMemo(() => {
+    if (!plan) return [];
+    if (!balance) return plan.units.slice(0, 12);
+    return [...fresh, ...plan.units.filter((unit) => balance.fates.get(unit)?.fate !== "new")].slice(0, 12);
+  }, [plan, balance, fresh]);
 
   useEffect(() => {
     if (!running) return;
@@ -238,6 +434,11 @@ export function LocImport() {
           <li>
             <Badge>{plural(count("already"), "already on the LOC", "already on the LOC")}</Badge>
           </li>
+          {count("sold") > 0 && (
+            <li>
+              <Badge tone="trail">{plural(count("sold"), "sold already, left out", "sold already, left out")}</Badge>
+            </li>
+          )}
           {count("failed") > 0 && (
             <li>
               <Badge tone="trail">{plural(count("failed"), "left out", "left out")}</Badge>
@@ -425,6 +626,7 @@ export function LocImport() {
               <Notice tone="trail">Pick the Model and Cost columns: a unit needs both.</Notice>
             ) : (
               <>
+                <p className="text-sm text-ink-muted">On this sheet:</p>
                 <dl className="grid gap-4 sm:grid-cols-3">
                   {(["owned", "loc"] as const).map((each) => (
                     <div key={each}>
@@ -441,6 +643,31 @@ export function LocImport() {
                     <dd className="text-xs text-ink-muted">{plural(plan.units.length, "unit", "units")}</dd>
                   </div>
                 </dl>
+                {balance ? (
+                  <ul className="list-disc space-y-0.5 pl-5 text-sm text-ink" data-loc-import-check>
+                    <li data-fate="new">
+                      New, to add: {plural(balance.counts.new, "unit", "units")}
+                      {fresh.length > 0 && ` (${formatMoney(fresh.reduce((sum, unit) => sum + unit.cost, 0))})`}
+                    </li>
+                    {balance.counts.already > 0 && (
+                      <li data-fate="already" className="text-ink-muted">
+                        On the LOC already, left as {balance.counts.already === 1 ? "it is" : "they are"}: {plural(balance.counts.already, "unit", "units")}
+                      </li>
+                    )}
+                    {balance.counts.sold > 0 && (
+                      <li data-fate="sold" className="text-trail">
+                        Sold already on the LOC, left out: {plural(balance.counts.sold, "unit", "units")}
+                      </li>
+                    )}
+                  </ul>
+                ) : (
+                  plan.units.length > 0 && (
+                    <p className="text-sm text-ink-muted" role="status">
+                      {checking ? "Checking what's on the LOC already…" : currentCheck && "error" in currentCheck ? `${currentCheck.error} Importing still leaves what's on the LOC as it is.` : ""}
+                    </p>
+                  )
+                )}
+                {balance && <Balance balance={balance} />}
                 {plan.units.length > 0 && (
                   <div className="-mx-5 overflow-x-auto border-y border-white/10 sm:-mx-6">
                     <table className="w-full min-w-[40rem] text-sm">
@@ -458,19 +685,29 @@ export function LocImport() {
                           <th scope="col" className="px-3 py-2 text-right font-medium">
                             Cost
                           </th>
-                          <th scope="col" className="py-2 pr-5 pl-3 font-medium sm:pr-6">
+                          <th scope="col" className="px-3 py-2 font-medium">
                             Goes
                           </th>
+                          {balance && (
+                            <th scope="col" className="py-2 pr-5 pl-3 font-medium sm:pr-6">
+                              What happens
+                            </th>
+                          )}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-white/10">
-                        {plan.units.slice(0, 12).map((unit) => (
+                        {preview.map((unit) => (
                           <tr key={unit.row}>
                             <td className="py-2 pr-3 pl-5 font-mono text-xs text-ink-muted sm:pl-6">{unit.row}</td>
                             <td className="px-3 py-2 text-ink">{importedLabel(unit)}</td>
                             <td className="px-3 py-2 text-ink">{formatDay(unit.freeFloorEnds)}</td>
                             <td className="px-3 py-2 text-right font-mono text-ink tabular-nums">{formatMoney(unit.cost)}</td>
-                            <td className="py-2 pr-5 pl-3 text-ink-muted sm:pr-6">{unit.onLoc ? LOC_SECTION_LABELS.loc : LOC_SECTION_LABELS.owned}</td>
+                            <td className="px-3 py-2 text-ink-muted">{unit.onLoc ? LOC_SECTION_LABELS.loc : LOC_SECTION_LABELS.owned}</td>
+                            {balance && (
+                              <td className="py-2 pr-5 pl-3 sm:pr-6">
+                                <Badge tone={FATE_TONES[balance.fates.get(unit)?.fate ?? "new"]}>{LOC_FATE_LABELS[balance.fates.get(unit)?.fate ?? "new"]}</Badge>
+                              </td>
+                            )}
                           </tr>
                         ))}
                       </tbody>
@@ -479,10 +716,27 @@ export function LocImport() {
                 )}
                 {plan.units.length > 12 && <p className="text-xs text-ink-muted">And {plural(plan.units.length - 12, "more unit", "more units")}.</p>}
                 <Notes notes={notes} />
-                <p className="text-sm text-ink-muted">A unit whose stock # (or VIN) is on the LOC already is left as it is: importing the same sheet again adds nothing.</p>
+                <p className="text-sm text-ink-muted">
+                  A unit the LOC has already (by its stock #, with or without its leading zeros, its VIN, or the stock # its VIN gives) is left as it is, and one it&apos;s sold
+                  isn&apos;t brought back: importing the same sheet again adds nothing.
+                </p>
                 <div className="flex flex-wrap items-center gap-3">
-                  <button type="button" onClick={start} disabled={running || plan.units.length === 0} className={`${primaryLinkClass} disabled:opacity-60`} data-loc-import-start>
-                    {running && run ? `Importing… ${run.sent.toLocaleString("en-US")} of ${run.total.toLocaleString("en-US")}` : `Import ${plural(plan.units.length, "unit", "units")}`}
+                  <button
+                    type="button"
+                    onClick={start}
+                    disabled={running || checking || plan.units.length === 0 || (balance !== null && fresh.length === 0)}
+                    className={`${primaryLinkClass} disabled:opacity-60`}
+                    data-loc-import-start
+                  >
+                    {running && run
+                      ? `Importing… ${run.sent.toLocaleString("en-US")} of ${run.total.toLocaleString("en-US")}`
+                      : checking
+                        ? "Checking the LOC…"
+                        : balance
+                          ? fresh.length === 0
+                            ? "Nothing new to import"
+                            : `Import ${plural(fresh.length, "new unit", "new units")}`
+                          : `Import ${plural(plan.units.length, "unit", "units")}`}
                   </button>
                   {running && run && <progress value={run.sent} max={run.total} className="h-2 w-48 accent-glow" aria-label="Import progress" />}
                 </div>

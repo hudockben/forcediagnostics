@@ -4,8 +4,8 @@ import { DrizzleQueryError } from "drizzle-orm";
 import { refresh } from "next/cache";
 import { RedirectType, redirect, unstable_rethrow } from "next/navigation";
 
-import { addLocUnit, importLocUnits, markLocUnits, removeLocUnit, updateLocUnit } from "@/lib/loc";
-import type { LocImportOutcome } from "@/lib/loc-import-rules";
+import { addLocUnit, importLocUnits, locTabForImport, markLocUnits, removeLocUnit, updateLocUnit } from "@/lib/loc";
+import type { LocImportOutcome, LocTabUnit } from "@/lib/loc-import-rules";
 import { LOC_VALUE_KEYS, locBack } from "@/lib/loc-rules";
 import { decodeSaleVin, type VinDecode } from "@/lib/nusr";
 import { requireCapability } from "@/lib/session";
@@ -104,6 +104,21 @@ export async function markLocUnitsAction(_previous: LocFormState, form: FormData
       );
     },
     { error: "Couldn't mark them. Check the connection and try again." },
+  );
+}
+
+// For the import's preview: the LOC tab's units the sheet's could be (and
+// every one on its list), so it says what's new and balances the sheet
+// with the tab before anything is sent. The server checks again as it saves.
+export async function checkLocTabAction(query: unknown): Promise<{ tab: LocTabUnit[] } | { error: string }> {
+  return attempt<{ tab: LocTabUnit[] } | { error: string }>(
+    "check the LOC for an import",
+    async () => {
+      const user = await requireCapability("sales.log");
+      const tab = await locTabForImport(user.shop.id, query);
+      return Array.isArray(tab) ? { tab } : tab;
+    },
+    { error: "Couldn't check what's on the LOC already." },
   );
 }
 
