@@ -932,7 +932,7 @@ describe("a big workbook", () => {
 });
 
 describe("the NUSR tab's own Download Excel", () => {
-  test("comes back in as it went out: every field of every sale, with no notes", async () => {
+  test("comes back in as it went out: every field of every sale, with no notes, the stickers and plates left to their own log", async () => {
     const blank: SaleFields = {
       soldOn: "2026-01-02",
       salesperson: null,
@@ -1012,7 +1012,16 @@ describe("the NUSR tab's own Download Excel", () => {
       // Rates of 100%, which Excel keeps as 1.
       { ...blank, soldOn: "2026-03-11", customerName: "Pat Rowan", unitModel: "Spmn 570", category: "ATV", msrp: 100000, salesPrice: 95000, dealerCost: 90000, holdbackRateBp: 10000, bonusRateBp: 10000 },
     ];
-    const file = writeXlsx(nusrWorkbook(sales.map(withFigures), { title: "2026", comparison: monthlyComparison([]), generatedAt: new Date("2026-03-20T12:00:00Z") }));
+    // Pat's plate and sticker go in AR and AS; they're kept on the Sticker &
+    // Plate log, so the import leaves them be, not in the notes.
+    const stickersOf = (sale: SaleFields) =>
+      sale.customerName === "Pat Rowan"
+        ? [
+            { stickerNumber: "90W14", plateClass: 1 as const },
+            { stickerNumber: "S-33017", plateClass: null },
+          ]
+        : [];
+    const file = writeXlsx(nusrWorkbook(sales.map(withFigures), { title: "2026", comparison: monthlyComparison([]), generatedAt: new Date("2026-03-20T12:00:00Z"), stickersOf }));
     const read = await readSpreadsheet("NUSR 2026.xlsx", file);
     assert.ok("sheets" in read, JSON.stringify(read));
     const book = readNusrWorkbook(read.sheets, { today: "2026-03-20" });

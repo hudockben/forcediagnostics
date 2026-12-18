@@ -37,6 +37,7 @@ import {
   type SaleFields,
   type UnitType,
 } from "@/lib/nusr-rules";
+import { NUSR_STICKER_HEADINGS } from "@/lib/sticker-log-rules";
 import { checkVin } from "@/lib/vin";
 
 // What a sale's form sends: every field as text, as checkSale reads it.
@@ -101,8 +102,11 @@ const HEADINGS = {
 } satisfies Record<string, string[]>;
 type Column = keyof typeof HEADINGS;
 
-// The sheet's other formulas, worked out again by the NUSR tab: not read.
-const WORKED_OUT = new Set(["unitprofitpct", "accprofit", "accprofitpct", "profitpct"]);
+// Not read: the sheet's other formulas, worked out again by the NUSR tab,
+// and the stickers and plates its Download Excel lists after its own
+// columns, which are kept on the Sticker & Plate log (it has its own
+// import).
+const LEFT_OUT = new Set(["unitprofitpct", "accprofit", "accprofitpct", "profitpct", ...Object.values(NUSR_STICKER_HEADINGS).map(nusrHeading)]);
 
 const COLUMN_OF = new Map<string, Column>();
 for (const [column, headings] of Object.entries(HEADINGS) as [Column, string[]][]) {
@@ -148,7 +152,7 @@ function layoutOf(rows: string[][]): Layout | null {
     const besideRebate = rebate === undefined ? null : unheaded(rebate + 1) ? rebate + 1 : unheaded(rebate - 1) ? rebate - 1 : null;
     const others = headings.flatMap((heading, column) => {
       const key = nusrHeading(heading);
-      return key && !COLUMN_OF.has(key) && !WORKED_OUT.has(key) ? [column] : [];
+      return key && !COLUMN_OF.has(key) && !LEFT_OUT.has(key) ? [column] : [];
     });
     best = { header: index, headings, columns, besideRebate, others };
     bestCount = count;

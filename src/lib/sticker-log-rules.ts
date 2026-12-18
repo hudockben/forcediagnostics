@@ -67,6 +67,11 @@ export const SALE_STICKER_LABELS = { stickerNumber: "Sticker or plate #", sticke
 export type SaleStickerKey = keyof typeof SALE_STICKER_LABELS;
 export const SALE_STICKER_KEYS = Object.keys(SALE_STICKER_LABELS) as SaleStickerKey[];
 
+// The NUSR's Download Excel has a sale's stickers and plates in two columns
+// of their own, after the app's (src/lib/nusr-export.ts); its import leaves
+// them be (src/lib/nusr-import-rules.ts), as they're kept on this log.
+export const NUSR_STICKER_HEADINGS = { numbers: "Sticker / Plate #", kinds: "Sticker / Plate Type" } as const;
+
 export const PICK_STICKER_KIND = "Pick what the sticker or plate is: a sticker, or a Class 1 or Class 2 plate.";
 // A sticker or plate is logged for a customer on file.
 export const STICKER_NEEDS_CUSTOMER = "A sticker or plate is logged for a customer on file: pick them, or tick Add them to Customers.";

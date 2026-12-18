@@ -382,7 +382,8 @@ export async function stickersForSale(shopId: string, saleId: string): Promise<S
 export type SaleStickers = Record<string, { stickerNumber: string; plateClass: PlateClass | null }[]>;
 
 // The stickers and plates logged with each of these NUSR sales, the first
-// first, for the NUSR's log and its printout (at most MAX_LOG_ROWS sales).
+// first, for the NUSR's log, its printout and its Download Excel (at most
+// MAX_LOG_ROWS sales: the ids go as one array, not a parameter each).
 export async function stickersForSales(shopId: string, saleIds: string[]): Promise<SaleStickers> {
   const ids = [...new Set(saleIds.filter(isUuid))];
   if (ids.length === 0) return {};
@@ -390,7 +391,7 @@ export async function stickersForSales(shopId: string, saleIds: string[]): Promi
     tx
       .select({ saleId: stickerPlateLog.saleId, stickerNumber: stickerPlateLog.stickerNumber, plateClass: stickerPlateLog.plateClass })
       .from(stickerPlateLog)
-      .where(inArray(stickerPlateLog.saleId, ids))
+      .where(sql`${stickerPlateLog.saleId} = any(${sql.param(ids)}::uuid[])`)
       .orderBy(asc(stickerPlateLog.createdAt), asc(stickerPlateLog.id)),
   );
   const bySale: SaleStickers = {};
