@@ -17,6 +17,9 @@ import { RemoveSaleForm, SaleForm, SavedNotice, WidePage } from "../forms";
 
 export const metadata: Metadata = { title: "Sale" };
 
+const printLink =
+  "inline-flex min-h-11 items-center rounded-lg border border-glow/30 px-4 text-sm font-medium text-glow transition hover:border-glow/50 hover:bg-glow/10 focus-visible:ring-2 focus-visible:ring-glow/40 focus-visible:outline-none";
+
 export default function SalePage(props: PageProps<"/nusr/[id]">) {
   return (
     <Suspense fallback={<LoadingLine />}>
@@ -25,7 +28,8 @@ export default function SalePage(props: PageProps<"/nusr/[id]">) {
   );
 }
 
-// One sale, to correct or remove; back is the log it was opened from.
+// One sale, to correct, print or remove; back is the log it was opened
+// from.
 async function SaleScreen({ params, searchParams }: { params: PageProps<"/nusr/[id]">["params"]; searchParams: PageProps<"/nusr/[id]">["searchParams"] }) {
   const user = await requireCapability("sales.log");
   const { id } = await params;
@@ -52,6 +56,11 @@ async function SaleScreen({ params, searchParams }: { params: PageProps<"/nusr/[
         </Link>
         <PageHeading
           title={label}
+          action={
+            <Link href={`/nusr/${sale.id}/print${back ? `?back=${encodeURIComponent(back)}` : ""}`} className={printLink} data-nusr-sale-print>
+              Print or PDF
+            </Link>
+          }
           description={
             <>
               Sold {formatDay(sale.soldOn)}
