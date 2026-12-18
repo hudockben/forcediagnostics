@@ -382,6 +382,7 @@ export function describeAuditEntry(entry: Pick<AuditLogEntry, "action" | "target
         }
         const unlisted = (Array.isArray(d.fields) ? d.fields : []).filter((key): key is string => typeof key === "string" && !(key in changes));
         if (unlisted.length) fact("Also changed", inWords(unlisted.map((key) => (LOC_FIELD_WORDS[key] ?? key).toLowerCase())));
+        if (typeof d.matched === "string") return `Corrected ${locUnitWords(d)} on the LOC to match ${d.matched || "a sheet"}`;
         return `Corrected ${locUnitWords(d)} on the LOC`;
       }
       case "loc_unit.paid_off":
@@ -395,6 +396,9 @@ export function describeAuditEntry(entry: Pick<AuditLogEntry, "action" | "target
       case "loc_unit.removed":
         if (typeof d.cost === "number") fact("Cost", formatMoney(d.cost));
         if (d.section === "loc" || d.section === "owned") fact("Was", LOC_SECTION_LABELS[d.section]);
+        if (d.why === "copy") fact("Why", `The same unit was on the LOC twice${str(d.kept) ? `: ${str(d.kept)} kept` : ""}`);
+        if (d.why === "extra") fact("Why", "Not on the sheet");
+        if (typeof d.matched === "string") return `Removed ${locUnitWords(d)} from the LOC to match ${d.matched || "a sheet"}`;
         return `Removed ${locUnitWords(d)} from the LOC`;
       case "loc_units.imported":
         fact("Added", num(d.added));
@@ -403,6 +407,14 @@ export function describeAuditEntry(entry: Pick<AuditLogEntry, "action" | "target
         if (num(d.failed) > 0) fact("Left out", num(d.failed));
         if (num(d.cost) > 0) fact("What they cost", formatMoney(num(d.cost)));
         return `Imported units onto the LOC from ${str(d.fileName) || "a file"}`;
+      case "loc_units.matched":
+        if (num(d.moved) > 0) fact("Moved to the sheet's section", num(d.moved));
+        if (num(d.costs) > 0) fact("Cost corrected", num(d.costs));
+        if (num(d.dates) > 0) fact("Free floor corrected", num(d.dates));
+        if (num(d.copies) > 0) fact("Extra copies removed", num(d.copies));
+        if (num(d.extras) > 0) fact("Not on the sheet, removed", num(d.extras));
+        if (num(d.skipped) > 0) fact("Changed since, left as they were", num(d.skipped));
+        return `Made the LOC match ${str(d.fileName) || "a sheet"}`;
 
       // Diagnoses
       case "diagnosis.deleted": {

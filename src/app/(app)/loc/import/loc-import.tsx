@@ -16,6 +16,8 @@ import {
   findLocHeader,
   importedLabel,
   locColumns,
+  locMatchChanges,
+  locMatchPlan,
   locTabQuery,
   planLocImport,
   tabUnitLabel,
@@ -26,12 +28,14 @@ import {
   type LocImportOutcome,
   type LocImportPlan,
   type LocImportRow,
+  type LocMatchChange,
+  type LocMatchPlan,
   type LocTabUnit,
 } from "@/lib/loc-import-rules";
 import { LOC_SECTION_LABELS, sectionOf, type LocSection, type Tally } from "@/lib/loc-rules";
 import { formatDay, formatMoney } from "@/lib/nusr-rules";
 
-import { checkLocTabAction, importLocUnitsAction } from "../actions";
+import { checkLocTabAction, importLocUnitsAction, matchLocTabAction } from "../actions";
 
 // Importing units onto the LOC, in the browser: the shop's LOC sheet (or
 // the tab's own download, or the lender's list of units on the line) as a
@@ -43,9 +47,13 @@ import { checkLocTabAction, importLocUnitsAction } from "../actions";
 // in the other section or at another cost); Import sends them in batches,
 // and the server checks each again. A unit the LOC has already is left as
 // it is, and one it's sold isn't brought back, so the same file again, or
-// the lender's next list, adds only what's new.
+// the lender's next list, adds only what's new. What would make the tab
+// match the sheet (each unit in its section, at its cost and free floor,
+// no copies, nothing the sheet hasn't) is listed, and made once it's
+// confirmed; the tab's then checked again.
 
 type Loaded = { name: string; sheets: Sheet[] };
+type MatchRun = { state: "running" | "done" | "stopped"; sent: number; total: number; made: number; skipped: number; error?: string };
 type Run = {
   state: "running" | "done" | "stopped";
   sent: number;
@@ -95,8 +103,9 @@ function TabUnitLink({ unit, children }: { unit: LocTabUnit; children?: ReactNod
 const RowNumber = ({ row }: { row: LocImportRow }) => <span className="font-mono text-xs text-ink-muted">Row {row.row}:</span>;
 
 // One reason the sheet and the tab differ, and the units it's about.
-function Differs({ title, help, items, data }: { title: string; help: string; items: ReactNode[]; data: string }) {
+function Differs({ title, help, items, data, all = false }: { title: string; help: string; items: ReactNode[]; data: string; all?: boolean }) {
   if (items.length === 0) return null;
+  const shown = all ? items : items.slice(0, SHOWN);
   return (
     <div className="space-y-1" data-loc-balance-differs={data}>
       <h4 className="text-sm font-medium text-ink">
@@ -104,10 +113,10 @@ function Differs({ title, help, items, data }: { title: string; help: string; it
       </h4>
       <p className="text-xs text-ink-muted">{help}</p>
       <ul className="max-h-56 space-y-0.5 overflow-y-auto rounded-lg border border-white/10 bg-forest-950/40 p-3 text-sm text-ink">
-        {items.slice(0, SHOWN).map((item, index) => (
+        {shown.map((item, index) => (
           <li key={index}>{item}</li>
         ))}
-        {items.length > SHOWN && <li className="text-ink-muted">And {plural(items.length - SHOWN, "more", "more")}.</li>}
+        {items.length > shown.length && <li className="text-ink-muted">And {plural(items.length - shown.length, "more", "more")}.</li>}
       </ul>
     </div>
   );
@@ -236,6 +245,131 @@ function Balance({ balance }: { balance: LocBalance }) {
   );
 }
 
+// An extra unit is removed unless it's ticked to stay; a trade-in tied to
+// its NUSR sale stays unless it's ticked to go.
+const removesExtra = (unit: LocTabUnit, flipped: ReadonlySet<string>) => !unit.tradeSaleId !== flipped.has(unit.id);
+const unitName = (unit: LocTabUnit) => (unit.stockNumber ? `stock # ${unit.stockNumber}` : tabUnitLabel(unit));
+
+// What would make the LOC tab match the sheet (locMatchPlan), each change
+// listed, made once it's confirmed.
+function MatchTab({
+  match,
+  flipped,
+  onFlip,
+  onMake,
+  busy,
+}: {
+  match: LocMatchPlan;
+  flipped: ReadonlySet<string>;
+  onFlip: (id: string) => void;
+  onMake: (changes: LocMatchChange[]) => void;
+  busy: boolean;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const keep = new Set(match.extras.filter((unit) => !removesExtra(unit, flipped)).map((unit) => unit.id));
+  const changes = locMatchChanges(match, keep);
+  const moves = match.updates.filter(({ set }) => set.onLoc !== undefined);
+  const costs = match.updates.filter(({ set }) => set.cost !== undefined);
+  const dates = match.updates.filter(({ set }) => set.freeFloorEnds !== undefined);
+  const removing = match.copies.length + match.extras.length - keep.size;
+  if (match.updates.length + match.copies.length + match.extras.length === 0) return null;
+  return (
+    <div className="space-y-4 rounded-lg border border-glow/30 p-4" data-loc-match>
+      <div className="space-y-1">
+        <h3 className="text-sm font-semibold text-ink">Make the LOC tab match this sheet</h3>
+        <p className="text-xs text-ink-muted">
+          Changes the tab&apos;s units to what this sheet says. Nothing changes until you confirm, and each change goes in the Activity log. Units the tab has sold are
+          left as they are, and new ones are added by Import, below.
+        </p>
+      </div>
+      <Differs
+        data="match-moves"
+        title="Move to the sheet's section"
+        help="Paid off or not, as the sheet has it."
+        items={moves.map(({ row, unit, set }) => (
+          <>
+            <RowNumber row={row} /> <TabUnitLink unit={unit} />: {LOC_SECTION_LABELS[sectionOf(unit)]} → {LOC_SECTION_LABELS[set.onLoc ? "loc" : "owned"]}
+          </>
+        ))}
+      />
+      <Differs
+        data="match-costs"
+        title="Cost as the sheet has it"
+        help="The tab's cost is changed to the sheet's."
+        items={costs.map(({ row, unit, set }) => (
+          <>
+            <RowNumber row={row} /> <TabUnitLink unit={unit} />: {formatMoney(unit.cost)} → {formatMoney(set.cost ?? unit.cost)}
+          </>
+        ))}
+      />
+      <Differs
+        data="match-dates"
+        title="Free floor end as the sheet has it"
+        help="The tab's last day of free flooring is changed to the sheet's."
+        items={dates.map(({ row, unit, set }) => (
+          <>
+            <RowNumber row={row} /> <TabUnitLink unit={unit} />: {formatDay(unit.freeFloorEnds) || "blank"} → {formatDay(set.freeFloorEnds ?? null)}
+          </>
+        ))}
+      />
+      <Differs
+        data="match-copies"
+        title="Remove the extra copy"
+        help="The same unit, on the tab more than once: one copy stays, the one most like the sheet's row."
+        items={match.copies.map(({ row, unit, kept }) => (
+          <>
+            <RowNumber row={row} /> {importedLabel(row)}: <TabUnitLink unit={unit}>{unitName(unit)}</TabUnitLink> removed, <TabUnitLink unit={kept}>{unitName(kept)}</TabUnitLink> kept
+          </>
+        ))}
+      />
+      <Differs
+        data="match-extras"
+        title="Remove: not on this sheet"
+        help="Untick any that should stay on the tab (one the sheet is missing). A trade-in from the NUSR stays unless it's ticked."
+        all
+        items={match.extras.map((unit) => (
+          <label key={unit.id} className="flex cursor-pointer items-start gap-2">
+            <input type="checkbox" checked={!keep.has(unit.id)} onChange={() => onFlip(unit.id)} disabled={busy} className="mt-1 size-4 accent-glow" data-loc-match-extra={unit.id} />
+            <span>
+              <TabUnitLink unit={unit} /> · {LOC_SECTION_LABELS[sectionOf(unit)]} · {formatMoney(unit.cost)}
+              {unit.tradeSaleId ? " · a trade-in from the NUSR" : ""}
+            </span>
+          </label>
+        ))}
+      />
+      {confirming && changes.length > 0 ? (
+        <div className="space-y-3 rounded-lg border border-trail/40 bg-trail/5 p-3" data-loc-match-confirm>
+          <p className="text-sm text-ink">
+            Make {plural(changes.length, "change", "changes")} to the LOC tab
+            {removing > 0 ? `, removing ${plural(removing, "unit", "units")}` : ""}? The Activity log keeps what each unit was.
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setConfirming(false);
+                onMake(changes);
+              }}
+              disabled={busy}
+              className={`${primaryLinkClass} disabled:opacity-60`}
+              data-loc-match-yes
+            >
+              Yes, make {plural(changes.length, "change", "changes")}
+            </button>
+            <button type="button" onClick={() => setConfirming(false)} className={secondaryButtonClass}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" onClick={() => setConfirming(true)} disabled={busy || changes.length === 0} className={`${secondaryButtonClass} disabled:opacity-60`} data-loc-match-start>
+          {changes.length === 0 ? "Nothing ticked to change" : `Make the tab match: ${plural(changes.length, "change", "changes")}`}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function Notes({ notes }: { notes: LocImportNote[] }) {
   if (notes.length === 0) return null;
   const sorted = [...notes].sort((a, b) => a.row - b.row);
@@ -270,6 +404,11 @@ export function LocImport() {
   // list is on the LOC.
   const [section, setSection] = useState<LocSection>("loc");
   const [run, setRun] = useState<Run | null>(null);
+  // Making the tab match the sheet: how it went, the extras whose box was
+  // changed, and how many times the tab's been checked again since.
+  const [matchRun, setMatchRun] = useState<MatchRun | null>(null);
+  const [flipped, setFlipped] = useState<ReadonlySet<string>>(new Set());
+  const [recheck, setRecheck] = useState(0);
   const job = useRef<{ importId: string; name: string; batches: LocImportRow[][]; next: number; sent: number; outcomes: LocImportOutcome[] } | null>(null);
   const fileId = useId();
   const finished = useRef<HTMLHeadingElement>(null);
@@ -278,13 +417,14 @@ export function LocImport() {
   const plannedMapping = useDeferredValue(mapping);
   const plan = useMemo(() => (loaded ? planLocImport(rows, headerRow, plannedMapping, { section }) : null), [loaded, rows, headerRow, plannedMapping, section]);
   const running = run?.state === "running";
+  const matching = matchRun?.state === "running";
   const ready = mapping.includes("model") && mapping.includes("cost");
 
   // What the LOC tab has of the plan's units (and every unit on its list),
   // asked for once the plan settles, so the preview says what's new and
-  // balances the sheet with the tab before anything is sent. The server
-  // checks again as it saves.
-  const [tabCheck, setTabCheck] = useState<{ plan: LocImportPlan; tab: LocTabUnit[] } | { plan: LocImportPlan; error: string } | null>(null);
+  // balances the sheet with the tab before anything is sent, and again
+  // once changes are made to it (recheck). The server checks again as it saves.
+  const [tabCheck, setTabCheck] = useState<{ plan: LocImportPlan; key: number; tab: LocTabUnit[] } | { plan: LocImportPlan; key: number; error: string } | null>(null);
   const checkable = plan !== null && ready && plan.units.length > 0 && plannedMapping === mapping;
   useEffect(() => {
     if (!plan || !checkable) return;
@@ -292,15 +432,16 @@ export function LocImport() {
     void checkLocTabAction(locTabQuery(plan.units))
       .catch(() => ({ error: "The connection dropped." }))
       .then((result) => {
-        if (!cancelled) setTabCheck("error" in result ? { plan, error: result.error } : { plan, tab: result.tab });
+        if (!cancelled) setTabCheck("error" in result ? { plan, key: recheck, error: result.error } : { plan, key: recheck, tab: result.tab });
       });
     return () => {
       cancelled = true;
     };
-  }, [plan, checkable]);
-  const currentCheck = tabCheck?.plan === plan ? tabCheck : null;
+  }, [plan, checkable, recheck]);
+  const currentCheck = tabCheck?.plan === plan && tabCheck.key === recheck ? tabCheck : null;
   const checking = checkable && currentCheck === null;
   const balance = useMemo(() => (plan && currentCheck && "tab" in currentCheck ? balanceWithLoc(plan.units, currentCheck.tab) : null), [plan, currentCheck]);
+  const match = useMemo(() => (balance ? locMatchPlan(balance) : null), [balance]);
   const fresh = useMemo(() => (plan && balance ? plan.units.filter((unit) => balance.fates.get(unit)?.fate === "new") : []), [plan, balance]);
   // A few of them for the preview: what's new first, once the tab's been checked.
   const preview = useMemo(() => {
@@ -310,11 +451,11 @@ export function LocImport() {
   }, [plan, balance, fresh]);
 
   useEffect(() => {
-    if (!running) return;
+    if (!running && !matching) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [running]);
+  }, [running, matching]);
   useEffect(() => {
     if (run && run.state !== "running") finished.current?.focus();
   }, [run]);
@@ -327,6 +468,8 @@ export function LocImport() {
     setHeaderRow(at);
     setMapping(locColumns(sheetRows[at] ?? []));
     setRun(null);
+    setMatchRun(null);
+    setFlipped(new Set());
     setReadError(null);
   }
 
@@ -392,6 +535,35 @@ export function LocImport() {
     void send();
   }
 
+  // The changes that make the tab match the sheet, in batches; then the
+  // tab's checked again, so the balance and what's left to change are as
+  // it stands.
+  async function makeMatch(changes: LocMatchChange[]) {
+    if (!loaded || running || matching || changes.length === 0) return;
+    const matchId = crypto.randomUUID();
+    const total = changes.length;
+    let sent = 0;
+    let made = 0;
+    let skipped = 0;
+    setMatchRun({ state: "running", sent, total, made, skipped });
+    for (let at = 0; at < total; at += MAX_LOC_IMPORT_BATCH) {
+      const batch = changes.slice(at, at + MAX_LOC_IMPORT_BATCH);
+      const result = await matchLocTabAction({ matchId, fileName: loaded.name, changes: batch }).catch(() => ({ error: "The connection dropped." }));
+      if ("error" in result) {
+        setMatchRun({ state: "stopped", sent, total, made, skipped, error: result.error });
+        setRecheck((count) => count + 1);
+        return;
+      }
+      sent += batch.length;
+      made += result.made;
+      skipped += result.skipped;
+      setMatchRun({ state: "running", sent, total, made, skipped });
+    }
+    setMatchRun({ state: "done", sent, total, made, skipped });
+    setFlipped(new Set());
+    setRecheck((count) => count + 1);
+  }
+
   // Each column's heading and two examples.
   const columns = useMemo(() => {
     const width = Math.max(rows[headerRow]?.length ?? 0, ...rows.slice(headerRow + 1, headerRow + 31).map((row) => row.length));
@@ -432,7 +604,7 @@ export function LocImport() {
             <Badge tone="glow">{added > 0 ? `${plural(added, "unit", "units")} added` : "Nothing new added"}</Badge>
           </li>
           <li>
-            <Badge>{plural(count("already"), "already on the LOC", "already on the LOC")}</Badge>
+            <Badge>{plural(count("already"), "already on the tab", "already on the tab")}</Badge>
           </li>
           {count("sold") > 0 && (
             <li>
@@ -651,12 +823,12 @@ export function LocImport() {
                     </li>
                     {balance.counts.already > 0 && (
                       <li data-fate="already" className="text-ink-muted">
-                        On the LOC already, left as {balance.counts.already === 1 ? "it is" : "they are"}: {plural(balance.counts.already, "unit", "units")}
+                        On the tab already, left as {balance.counts.already === 1 ? "it is" : "they are"}: {plural(balance.counts.already, "unit", "units")}
                       </li>
                     )}
                     {balance.counts.sold > 0 && (
                       <li data-fate="sold" className="text-trail">
-                        Sold already on the LOC, left out: {plural(balance.counts.sold, "unit", "units")}
+                        Sold already on the tab, left out: {plural(balance.counts.sold, "unit", "units")}
                       </li>
                     )}
                   </ul>
@@ -667,7 +839,35 @@ export function LocImport() {
                     </p>
                   )
                 )}
+                {matchRun && (
+                  <div data-loc-match-result={matchRun.state}>
+                    <Notice tone={matchRun.state === "stopped" ? "trail" : "glow"}>
+                      {matchRun.state === "running"
+                        ? `Making the tab match this sheet… ${matchRun.sent.toLocaleString("en-US")} of ${matchRun.total.toLocaleString("en-US")}`
+                        : `${matchRun.state === "stopped" ? `Stopped: ${matchRun.error} ` : ""}Made ${plural(matchRun.made, "change", "changes")} to the LOC tab${
+                            matchRun.skipped > 0
+                              ? `; ${plural(matchRun.skipped, "unit", "units")} had changed since the check and ${matchRun.skipped === 1 ? "was" : "were"} left as ${matchRun.skipped === 1 ? "it was" : "they were"}`
+                              : ""
+                          }. The tab's checked again below, as it stands now.`}
+                    </Notice>
+                  </div>
+                )}
                 {balance && <Balance balance={balance} />}
+                {match && (
+                  <MatchTab
+                    match={match}
+                    flipped={flipped}
+                    onFlip={(id) =>
+                      setFlipped((old) => {
+                        const next = new Set(old);
+                        if (!next.delete(id)) next.add(id);
+                        return next;
+                      })
+                    }
+                    onMake={(changes) => void makeMatch(changes)}
+                    busy={running || matching}
+                  />
+                )}
                 {plan.units.length > 0 && (
                   <div className="-mx-5 overflow-x-auto border-y border-white/10 sm:-mx-6">
                     <table className="w-full min-w-[40rem] text-sm">
@@ -717,14 +917,14 @@ export function LocImport() {
                 {plan.units.length > 12 && <p className="text-xs text-ink-muted">And {plural(plan.units.length - 12, "more unit", "more units")}.</p>}
                 <Notes notes={notes} />
                 <p className="text-sm text-ink-muted">
-                  A unit the LOC has already (by its stock #, with or without its leading zeros, its VIN, or the stock # its VIN gives) is left as it is, and one it&apos;s sold
-                  isn&apos;t brought back: importing the same sheet again adds nothing.
+                  Importing adds only what&apos;s new: a unit the tab has already (by its stock #, with or without its leading zeros, its VIN, or the stock # its VIN gives) is
+                  left as it is, and one it&apos;s sold isn&apos;t brought back, so importing the same sheet again adds nothing.
                 </p>
                 <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
                     onClick={start}
-                    disabled={running || checking || plan.units.length === 0 || (balance !== null && fresh.length === 0)}
+                    disabled={running || matching || checking || plan.units.length === 0 || (balance !== null && fresh.length === 0)}
                     className={`${primaryLinkClass} disabled:opacity-60`}
                     data-loc-import-start
                   >

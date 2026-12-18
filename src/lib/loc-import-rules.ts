@@ -13,7 +13,8 @@
 // stock #, zeros or not, its VIN, or the stock # its VIN gives) is left as
 // it is, and one the tab has sold and paid off isn't brought back, so the
 // same file, or the lender's next list, adds only what's new. Before
-// anything's sent, the sheet is balanced with the tab (balanceWithLoc). No
+// anything's sent, the sheet is balanced with the tab (balanceWithLoc),
+// and what would make the tab match it is planned (locMatchPlan). No
 // server imports, so the browser plans an import the way the server
 // checks it.
 
@@ -35,7 +36,7 @@ import {
   type LocValueKey,
   type Tally,
 } from "@/lib/loc-rules";
-import { cleanVin, formatDay, formatMoney, guessCategory, line, parseMoney, type Cents } from "@/lib/nusr-rules";
+import { MAX_AMOUNT_CENTS, cleanVin, formatDay, formatMoney, guessCategory, line, parseIsoDate, parseMoney, type Cents } from "@/lib/nusr-rules";
 
 export const LOC_IMPORT_FIELDS = ["model", "stockNumber", "freeFloorEnds", "cost", "vin", "unitYear", "category", "condition", "receivedOn", "notes"] as const;
 export type LocImportField = (typeof LOC_IMPORT_FIELDS)[number];
@@ -424,8 +425,12 @@ export type LocUnitIndex<T extends Known> = ReturnType<typeof locUnitIndex<T>>;
 
 // --- Against the LOC tab ---------------------------------------------------------------
 
-// A unit the LOC tab has: on the list, or sold and paid off (gone).
-export type LocTabUnit = Pick<LocUnitFields, "stockNumber" | "vin" | "unitYear" | "model" | "cost" | "freeFloorEnds" | "onLoc" | "soldOn" | "paidOffOn"> & { id: string };
+// A unit the LOC tab has: on the list, or sold and paid off (gone); with
+// the NUSR sale it was traded in on, if it was.
+export type LocTabUnit = Pick<LocUnitFields, "stockNumber" | "vin" | "unitYear" | "model" | "cost" | "freeFloorEnds" | "onLoc" | "soldOn" | "paidOffOn"> & {
+  id: string;
+  tradeSaleId?: string | null;
+};
 
 // On the list: in stock, or sold and still owed on the LOC.
 export const onTheList = (unit: Pick<LocUnitFields, "soldOn" | "onLoc">) => unit.soldOn === null || unit.onLoc;
@@ -434,7 +439,8 @@ export const onTheList = (unit: Pick<LocUnitFields, "soldOn" | "onLoc">) => unit
 // (on the list already), or leaves it out (the tab has it sold, and paid
 // off if it was on the LOC: an old sheet doesn't bring it back).
 export type LocFate = "new" | "already" | "sold";
-export const LOC_FATE_LABELS: Record<LocFate, string> = { new: "New: added", already: "On the LOC already", sold: "Sold already" };
+// "On the tab": a unit we own is on the LOC tab, never owed on the LOC.
+export const LOC_FATE_LABELS: Record<LocFate, string> = { new: "New: added", already: "On the tab already", sold: "Sold already" };
 
 // The tab's units an import's unit is, and so its fate. A unit with no
 // stock # or whole VIN is one alike the tab has that no earlier row took
@@ -538,3 +544,108 @@ export function balanceWithLoc(units: readonly LocImportRow[], tab: readonly Loc
 
 // What a tab's unit is, for the balance: "2026 RZR 900 · 168072".
 export const tabUnitLabel = (unit: Pick<LocTabUnit, "unitYear" | "model" | "stockNumber">) => [locUnitLabel(unit), unit.stockNumber].filter(Boolean).join(" · ");
+
+// --- Making the tab match the sheet ----------------------------------------------------
+
+// What the preview saw of a tab's unit. A change is made only while the
+// unit is still as it was seen, so nothing done on the tab since is undone.
+export type LocSeen = Pick<LocTabUnit, "onLoc" | "cost" | "freeFloorEnds" | "soldOn" | "paidOffOn">;
+const seenOf = (unit: LocTabUnit): LocSeen => ({ onLoc: unit.onLoc, cost: unit.cost, freeFloorEnds: unit.freeFloorEnds, soldOn: unit.soldOn, paidOffOn: unit.paidOffOn });
+
+// A unit as the sheet has it: its section, its cost, and its free floor's
+// last day (if the sheet has one).
+export type LocMatchSet = { onLoc?: boolean; cost?: Cents; freeFloorEnds?: string };
+
+// The LOC tab made to match the sheet (from balanceWithLoc):
+// - updates: each unit the sheet has, put in the sheet's section, at its
+//   cost and with its free floor's last day. A sold unit still owed stays
+//   on the LOC: off it, it's paid off, which the tab marks with the day.
+// - copies: a unit the tab has more than once, its extra copies removed;
+//   the copy kept is a trade-in tied to its NUSR sale, then the one with
+//   the stock # as the sheet writes it, in the sheet's section, at its
+//   cost, then the first added.
+// - extras: on the tab's list and on no row of the sheet, removed (the
+//   page lets each be kept: the sheet may be missing one).
+// The units the tab has sold are left as they are, and the new ones are
+// the import's to add.
+export type LocMatchUpdate = { row: LocImportRow; unit: LocTabUnit; set: LocMatchSet };
+export type LocMatchCopy = { row: LocImportRow; unit: LocTabUnit; kept: LocTabUnit };
+export type LocMatchPlan = { updates: LocMatchUpdate[]; copies: LocMatchCopy[]; extras: LocTabUnit[] };
+
+function keptCopy(row: LocImportRow, copies: readonly LocTabUnit[]): LocTabUnit {
+  const score = (unit: LocTabUnit) =>
+    (unit.tradeSaleId ? 8 : 0) +
+    (row.stockNumber !== null && unit.stockNumber?.toLowerCase() === row.stockNumber.toLowerCase() ? 4 : 0) +
+    (unit.onLoc === row.onLoc ? 2 : 0) +
+    (unit.cost === row.cost ? 1 : 0);
+  // The tab's units come oldest first: on a tie, the first added.
+  return copies.reduce((best, unit) => (score(unit) > score(best) ? unit : best));
+}
+
+export function locMatchPlan(balance: LocBalance): LocMatchPlan {
+  const plan: LocMatchPlan = { updates: [], copies: [], extras: [...balance.notOnSheet] };
+  for (const [row, { fate, units }] of balance.fates) {
+    if (fate !== "already" || units.length === 0) continue;
+    const unit = keptCopy(row, units);
+    for (const copy of units) if (copy !== unit) plan.copies.push({ row, unit: copy, kept: unit });
+    const set: LocMatchSet = {};
+    if (unit.onLoc !== row.onLoc && !(unit.soldOn !== null && unit.onLoc)) set.onLoc = row.onLoc;
+    if (unit.cost !== row.cost) set.cost = row.cost;
+    if (row.freeFloorEnds !== null && unit.freeFloorEnds !== row.freeFloorEnds) set.freeFloorEnds = row.freeFloorEnds;
+    if (Object.keys(set).length > 0) plan.updates.push({ row, unit, set });
+  }
+  return plan;
+}
+
+// A change as the browser sends it (with what it saw) and the server reads
+// it again (readLocMatchChange): a unit set as the sheet has it, or an
+// extra copy (with the copy it leaves) or an extra unit removed.
+export type LocMatchChange = { id: string; seen: LocSeen } & ({ set: LocMatchSet } | { remove: "copy"; kept: string } | { remove: "extra" });
+
+// The plan's changes, less the extras the page was told to keep.
+export function locMatchChanges(plan: LocMatchPlan, keep: ReadonlySet<string> = new Set()): LocMatchChange[] {
+  return [
+    ...plan.updates.map(({ unit, set }): LocMatchChange => ({ id: unit.id, seen: seenOf(unit), set })),
+    ...plan.copies.map(({ unit, kept }): LocMatchChange => ({ id: unit.id, seen: seenOf(unit), remove: "copy", kept: kept.id })),
+    ...plan.extras.filter((unit) => !keep.has(unit.id)).map((unit): LocMatchChange => ({ id: unit.id, seen: seenOf(unit), remove: "extra" })),
+  ];
+}
+
+const isDay = (value: unknown): value is string => typeof value === "string" && parseIsoDate(value) === value;
+const isCost = (value: unknown): value is Cents => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= MAX_AMOUNT_CENTS;
+const isId = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 64;
+
+// A change as the browser sent it, checked; null if it isn't one.
+export function readLocMatchChange(entry: unknown): LocMatchChange | null {
+  if (!entry || typeof entry !== "object") return null;
+  const { id, seen, set, remove, kept } = entry as Record<string, unknown>;
+  if (!isId(id) || !seen || typeof seen !== "object") return null;
+  const saw = seen as Record<string, unknown>;
+  const dayOrNone = (value: unknown) => value === null || isDay(value);
+  if (typeof saw.onLoc !== "boolean" || !isCost(saw.cost) || !dayOrNone(saw.freeFloorEnds) || !dayOrNone(saw.soldOn) || !dayOrNone(saw.paidOffOn)) return null;
+  const checkedSeen: LocSeen = {
+    onLoc: saw.onLoc,
+    cost: saw.cost,
+    freeFloorEnds: saw.freeFloorEnds as string | null,
+    soldOn: saw.soldOn as string | null,
+    paidOffOn: saw.paidOffOn as string | null,
+  };
+  if (remove === "extra" && set === undefined) return { id, seen: checkedSeen, remove };
+  if (remove === "copy" && set === undefined) return isId(kept) && kept !== id ? { id, seen: checkedSeen, remove, kept } : null;
+  if (remove !== undefined || !set || typeof set !== "object") return null;
+  const to = set as Record<string, unknown>;
+  const checkedSet: LocMatchSet = {};
+  if (to.onLoc !== undefined) {
+    if (typeof to.onLoc !== "boolean") return null;
+    checkedSet.onLoc = to.onLoc;
+  }
+  if (to.cost !== undefined) {
+    if (!isCost(to.cost)) return null;
+    checkedSet.cost = to.cost;
+  }
+  if (to.freeFloorEnds !== undefined) {
+    if (!isDay(to.freeFloorEnds)) return null;
+    checkedSet.freeFloorEnds = to.freeFloorEnds;
+  }
+  return Object.keys(checkedSet).length > 0 ? { id, seen: checkedSeen, set: checkedSet } : null;
+}
