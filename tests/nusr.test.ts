@@ -703,6 +703,11 @@ describe("the log", () => {
       [nobody]: [{ stickerNumber: "T4", plateClass: null }],
     });
     assert.deepEqual(await stickersForSales(manager.shop.id, []), {});
+    // The log's search finds a sale by its sticker's number, any case.
+    const everyFilter = { year: null, month: null, condition: null, unitType: null, category: null, salesperson: null, status: null };
+    assert.deepEqual((await listSales(manager.shop.id, { ...everyFilter, query: "c1-7001" })).items.map((sale) => sale.id), [result.id]);
+    assert.deepEqual((await listSales(manager.shop.id, { ...everyFilter, query: "93y80 bellweather" })).items.map((sale) => sale.id), [handed.id]);
+    assert.equal((await listSales(other.shop.id, { ...everyFilter, query: "C1-7001" })).total, 0);
     assert.deepEqual(await stickersForSales(other.shop.id, [result.id]), {});
 
     // Removing the sale keeps the sticker, its customer's, untied.
