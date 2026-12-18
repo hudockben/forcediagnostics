@@ -26,7 +26,7 @@ async function ImportLoc() {
       </Link>
       <PageHeading
         title="Import onto the LOC"
-        description="Bring in the LOC sheet as you keep it: the units under WE OWN come in as ours, and from “here down we owe on LOC” as on the LOC. The lender's list of what's on the line comes in the same way. A unit whose stock # is on the LOC already is left as it is, so the next list adds only the units that are new."
+        description="Bring in the LOC sheet as you keep it: the units under WE OWN come in as ours, and from “here down we owe on LOC” as on the LOC. The lender's list of what's on the line comes in the same way. Before anything's added, the sheet is checked against the LOC tab and balanced with it: a unit the LOC has already is left as it is, and one it has sold isn't brought back, so the next list adds only the units that are new."
       />
       <LocImport />
     </div>

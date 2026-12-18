@@ -399,6 +399,7 @@ export function describeAuditEntry(entry: Pick<AuditLogEntry, "action" | "target
       case "loc_units.imported":
         fact("Added", num(d.added));
         fact("Already on the LOC", num(d.already));
+        if (num(d.sold) > 0) fact("Sold already, left out", num(d.sold));
         if (num(d.failed) > 0) fact("Left out", num(d.failed));
         if (num(d.cost) > 0) fact("What they cost", formatMoney(num(d.cost)));
         return `Imported units onto the LOC from ${str(d.fileName) || "a file"}`;
