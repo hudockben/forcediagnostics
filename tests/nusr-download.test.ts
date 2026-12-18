@@ -1,8 +1,9 @@
 // NUSR's download end to end, as src/app/(app)/nusr/export/route.ts puts
 // it together: the sales the log's filters find in the database, the
-// oldest first and only the shop's own, and every year's months for the
-// Comparison, written as a workbook and read back as Excel reads it; and
-// who may download it. Made-up sales only.
+// oldest first and only the shop's own, with the stickers and plates logged
+// with them, and every year's months for the Comparison, written as a
+// workbook and read back as Excel reads it; and who may download it.
+// Made-up sales only.
 // Needs DATABASE_URL pointing at a disposable Postgres database; run with
 // `npm test`, which migrates it first.
 import assert from "node:assert/strict";
@@ -19,6 +20,7 @@ import { filtersTitle, parseSaleFilters } from "../src/lib/nusr-rules";
 import { allows } from "../src/lib/permissions";
 import { ROLES } from "../src/lib/roles";
 import type { CurrentUser } from "../src/lib/session";
+import { stickersForSales } from "../src/lib/sticker-log";
 import { readXlsx } from "../src/lib/xlsx";
 import { writeXlsx } from "../src/lib/xlsx-write";
 
@@ -88,7 +90,9 @@ async function download(actor: CurrentUser, params: Record<string, string>) {
   const title = filtersTitle(filters);
   const sales = await findSales(actor.shop.id, filters, "oldest");
   const comparison = await unitsByMonth(actor.shop.id);
-  const bytes = writeXlsx(nusrWorkbook(sales, { title, comparison, generatedAt: new Date("2026-10-31T16:00:00Z") }), { title: `NUSR ${title}` });
+  const stickers = await stickersForSales(actor.shop.id, sales.map((sale) => sale.id));
+  const workbook = nusrWorkbook(sales, { title, comparison, generatedAt: new Date("2026-10-31T16:00:00Z"), stickersOf: (sale) => stickers[sale.id] ?? [] });
+  const bytes = writeXlsx(workbook, { title: `NUSR ${title}` });
   const sheets = await readXlsx(bytes);
   assert.deepEqual(
     sheets.map((sheet) => sheet.name),
@@ -130,11 +134,21 @@ before(async () => {
     downPayment: "2000",
     fundingReceivedOn: "2026-03-20",
     comsNumber: "C-1001",
+    // Its plate, on the Sticker & Plate log for Dana, added to Customers.
+    addCustomer: "on",
+    sticker: { stickerNumber: "c1-7001", stickerKind: "1" },
   });
   await log(manager, { soldOn: "2026-10-30", customerName: "Walt Brennigan", unitModel: "6.5 x 14 Trailer", unitType: "trailer", category: "Trailer", salesPrice: "1899", dealerCost: "1400" });
   await log(manager, { soldOn: "2026-02-01", customerName: "Rhett Carver", unitModel: "Spmn 570 EPS", condition: "used", unitType: "trade", salesPrice: "6000", dealerCost: "4500" });
   await log(manager, { soldOn: "2025-11-20", customerName: "Lee Brandt", msrp: "9,999.99", salesPrice: "9500", dealerCost: "8000" });
-  await log(elsewhere, { soldOn: "2026-03-14", customerName: "Ines Otherton", salesPrice: "5000", dealerCost: "4000" });
+  await log(elsewhere, {
+    soldOn: "2026-03-14",
+    customerName: "Ines Otherton",
+    salesPrice: "5000",
+    dealerCost: "4000",
+    addCustomer: "on",
+    sticker: { stickerNumber: "S-5550", stickerKind: "sticker" },
+  });
 });
 
 after(async () => {
@@ -170,6 +184,14 @@ describe("the download", () => {
       "227.37",
     ]);
     assert.deepEqual([ranger[35], ranger[39], ranger[40], ranger[41], ranger[42]], ["2026-03-20", "New whole good", "0.04", "0.1", "-50"]);
+    // Its plate from the Sticker & Plate log, after the app's columns; the
+    // others had none.
+    assert.deepEqual(nusr[0].slice(43), ["Sticker / Plate #", "Sticker / Plate Type"]);
+    assert.deepEqual(ranger.slice(43), ["C1-7001", "Class 1 plate"]);
+    assert.deepEqual([nusr[1], nusr[3]].map((row) => [row[43] ?? "", row[44] ?? ""]), [
+      ["", ""],
+      ["", ""],
+    ]);
     // A blank row, then the totals of the three.
     assert.deepEqual(nusr[4], []);
     assert.deepEqual(nusr[5].slice(1, 3), ["3", "TOTAL"]);
@@ -179,6 +201,7 @@ describe("the download", () => {
     const everything = nusr.flat().join("\n");
     assert.ok(!everything.includes("Lee Brandt"));
     assert.ok(!everything.includes("Ines Otherton"));
+    assert.ok(!everything.includes("S-5550"));
   });
 
   test("every year's months in the Comparison, whatever the period, and the shop's own only", async () => {

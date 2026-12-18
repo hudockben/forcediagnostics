@@ -669,6 +669,9 @@ describe("the workbook", () => {
       ["Category", null, "Holdback", "Retail Rwds", "Add'l Hlbk", "Type", "Holdback %", "Bonus %", "Bonus adjustment"],
     );
     assert.equal(nusr.autoFilter, "B1:AU4");
+    // NUSR's own download lists the stickers and plates after the app's
+    // columns; this one doesn't.
+    assert.equal(rowsOf(nusr)[0].length, 47);
     // The oldest first: the General (none), the Ranger, the Sportsman.
     assert.deepEqual(["D2", "D3", "D4"].map((address) => valueOf(at(nusr, address))), ["Ida Pruitt", "Dana Quillfeather", "Wren Holloway"]);
     // The Ranger: its additional holdback, and its holdback from the NUSR.
@@ -690,13 +693,13 @@ describe("the workbook", () => {
     );
   });
 
-  test("NUSR's own download keeps the app's columns in AN to AQ", () => {
+  test("NUSR's own download keeps the app's columns in AN to AQ, then the stickers and plates in AR and AS", () => {
     const [sheet] = nusrWorkbook(SALES, { title: "2026", comparison: monthlyComparison([]), generatedAt: new Date("2026-11-06T20:00:00Z") });
     assert.deepEqual(
-      ["AN1", "AO1", "AP1", "AQ1"].map((address) => valueOf(at(sheet, address))),
-      ["Type", "Holdback %", "Bonus %", "Bonus adjustment"],
+      ["AN1", "AO1", "AP1", "AQ1", "AR1", "AS1"].map((address) => valueOf(at(sheet, address))),
+      ["Type", "Holdback %", "Bonus %", "Bonus adjustment", "Sticker / Plate #", "Sticker / Plate Type"],
     );
-    assert.equal(rowsOf(sheet)[0].length, 43);
+    assert.equal(rowsOf(sheet)[0].length, 45);
     assert.equal(formulaOf(at(sheet, "AA2")), "IF(ISNUMBER(K2),ROUND(K2*AO2,2),0)");
   });
 

@@ -3,8 +3,9 @@
 // the row's own cells carrying the value saleFigures works out, the MSRP
 // column saying Trade or Trailer, the TOTAL and AVG TOTAL rows, how it
 // prints; the Summary sheet's totals, by deal type, salesman, category and
-// month; the Comparison sheet's months year beside year; and the file's
-// name. Made-up sales only.
+// month; the Comparison sheet's months year beside year; each sale's
+// stickers and plates after the app's columns; and the file's name.
+// Made-up sales only.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
@@ -19,6 +20,7 @@ import {
   type FiguredSale,
   type SaleFields,
 } from "../src/lib/nusr-rules";
+import type { StickerEntryFields } from "../src/lib/sticker-log-rules";
 import type { Cell, CellValue, Sheet } from "../src/lib/xlsx-write";
 
 const BLANK: SaleFields = {
@@ -129,7 +131,24 @@ const COMPARISON = monthlyComparison([
   { year: 2026, month: 3, units: 4 },
   { year: 2026, month: 11, units: 1 },
 ]);
-const [NUSR, SUMMARY, COMPARISON_SHEET] = nusrWorkbook(SALES, { title: "2026", comparison: COMPARISON, generatedAt: GENERATED });
+// The stickers and plates logged with two of them, as the Sticker & Plate
+// log has them, by sale.
+const STICKERS = new Map<FiguredSale, StickerEntryFields[]>([
+  [
+    ranger,
+    [
+      { stickerNumber: "90W14", plateClass: 1 },
+      { stickerNumber: "S-33017", plateClass: null },
+    ],
+  ],
+  [trailer, [{ stickerNumber: "T2-0442", plateClass: 2 }]],
+]);
+const [NUSR, SUMMARY, COMPARISON_SHEET] = nusrWorkbook(SALES, {
+  title: "2026",
+  comparison: COMPARISON,
+  generatedAt: GENERATED,
+  stickersOf: (sale) => STICKERS.get(sale) ?? [],
+});
 
 // A column's place by its letters (A is 0), and a cell by its reference
 // ("Q2"), as given to the writer.
@@ -153,7 +172,7 @@ const close = (actual: CellValue, expected: number, message?: string) => {
 };
 
 describe("the NUSR sheet", () => {
-  test("the spreadsheet's headings in its columns, A left blank, then the app's own four", () => {
+  test("the spreadsheet's headings in its columns, A left blank, then the app's own four, then the stickers and plates", () => {
     const headings = NUSR.rows[0].map((cell) => (isObject(cell) ? cell.value : cell));
     assert.deepEqual(headings, [
       null,
@@ -199,11 +218,13 @@ describe("the NUSR sheet", () => {
       "Holdback %",
       "Bonus %",
       "Bonus adjustment",
+      "Sticker / Plate #",
+      "Sticker / Plate Type",
     ]);
     // Coloured as the spreadsheet's: grey over what's typed, green over the
     // profits, yellow over the holdback, total profit and bonuses.
     const styleOf = (ref: string) => (cellAt(NUSR, ref) as { style?: string }).style;
-    assert.deepEqual(["B1", "L1", "Q1", "R1", "V1", "W1", "AA1", "AF1", "AG1", "AQ1"].map(styleOf), [
+    assert.deepEqual(["B1", "L1", "Q1", "R1", "V1", "W1", "AA1", "AF1", "AG1", "AQ1", "AR1", "AS1"].map(styleOf), [
       "header",
       "header",
       "headerGreen",
@@ -212,9 +233,39 @@ describe("the NUSR sheet", () => {
       "headerGreen",
       "headerYellow",
       "headerYellow",
+      "header",
+      "header",
       "header",
       "header",
     ]);
+  });
+
+  test("each sale's stickers and plates in AR and AS, the numbers in one and what each is in the other, blank for none", () => {
+    // Oldest first: the trade (none), the trailer, the Ranger (two), then
+    // the bare sale (none).
+    assert.deepEqual(
+      [2, 3, 4, 5].map((r) => [valueAt(NUSR, `AR${r}`), valueAt(NUSR, `AS${r}`)]),
+      [
+        [null, null],
+        ["T2-0442", "Class 2 plate"],
+        ["90W14, S-33017", "Class 1 plate, Sticker"],
+        [null, null],
+      ],
+    );
+    // Text, so a number keeps its zeros; nothing to add up, so the TOTAL
+    // row only draws its line under them.
+    assert.equal(cellAt(NUSR, "AR4"), "90W14, S-33017");
+    assert.deepEqual([cellAt(NUSR, "AR7"), cellAt(NUSR, "AS7")], [
+      { value: null, style: "total" },
+      { value: null, style: "total" },
+    ]);
+    assert.deepEqual([cellAt(NUSR, "AR8"), cellAt(NUSR, "AS8")], [undefined, undefined]);
+    // Without them, the columns are there, blank.
+    const [none] = nusrWorkbook(SALES, { title: "2026", comparison: COMPARISON, generatedAt: GENERATED });
+    assert.deepEqual(
+      [1, 2, 3, 4, 5].map((r) => [valueAt(none, `AR${r}`), valueAt(none, `AS${r}`)]),
+      [["Sticker / Plate #", "Sticker / Plate Type"], [null, null], [null, null], [null, null], [null, null]],
+    );
   });
 
   test("the sales, oldest first, with what was typed in the shop's columns", () => {
@@ -343,15 +394,15 @@ describe("the NUSR sheet", () => {
     assert.equal(valueAt(empty, "L3"), 0);
     assert.equal(valueAt(empty, "B3"), 0);
     assert.deepEqual([valueAt(empty, "R3"), valueAt(empty, "L4")], ["", ""]);
-    assert.equal(empty.autoFilter, "B1:AQ1");
+    assert.equal(empty.autoFilter, "B1:AS1");
   });
 
   test("frozen at the customer, a filter on the headings, landscape one page wide with the headings on every page", () => {
     assert.equal(NUSR.name, "NUSR");
     assert.deepEqual(NUSR.freeze, { rows: 1, columns: 4 });
-    assert.equal(NUSR.autoFilter, "B1:AQ5");
+    assert.equal(NUSR.autoFilter, "B1:AS5");
     assert.deepEqual([NUSR.landscape, NUSR.fitToWidth, NUSR.printTitles, NUSR.printGridlines, NUSR.footer], [true, true, 1, true, "NUSR 2026"]);
-    assert.equal(NUSR.columns!.length, 43);
+    assert.equal(NUSR.columns!.length, 45);
   });
 });
 

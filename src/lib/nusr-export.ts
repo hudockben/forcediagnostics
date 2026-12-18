@@ -7,8 +7,10 @@
 // type as the spreadsheet's TOTAL NEW WG, TRADE, TRAILER and CONTEST rows
 // split them, and by salesman, category and month. Comparison has the
 // units sold each month, year beside year, which the shop used to type in.
-// Pure: the route (src/app/(app)/nusr/export/route.ts) writes the sheets
-// out with src/lib/xlsx-write.ts.
+// After the app's own columns, the NUSR sheet has each sale's stickers and
+// plates from the Sticker & Plate log. Pure: the route
+// (src/app/(app)/nusr/export/route.ts) writes the sheets out with
+// src/lib/xlsx-write.ts.
 
 import {
   CONDITION_LETTERS,
@@ -27,6 +29,7 @@ import {
 } from "@/lib/nusr-rules";
 import { cutText } from "@/lib/manual-rules";
 import { REBATE_COLUMNS, REBATE_COLUMN_HEADINGS, type RebateCells, type RebateColumn } from "@/lib/rebate-rules";
+import { NUSR_STICKER_HEADINGS, entryLabel, type StickerEntryFields } from "@/lib/sticker-log-rules";
 import type { Cell, CellStyle, CellValue, Column, Sheet } from "@/lib/xlsx-write";
 
 // The shop's own time zone, for when the download was made.
@@ -46,13 +49,16 @@ export const FIGURE_HEADINGS = {
   salesBonus: "Sales Bonus",
 } as const;
 
-export type NusrWorkbookOptions = {
+export type NusrWorkbookOptions<T extends FiguredSale = FiguredSale> = {
   // The log's title for what's in it ("2026", "October 2026 · New"; see
   // filtersTitle).
   title: string;
   comparison: MonthlyComparison;
   generatedAt: Date;
   timeZone?: string;
+  // The stickers and plates logged with a sale, the first first (none
+  // without it: the columns are there, blank).
+  stickersOf?: (sale: T) => readonly StickerEntryFields[];
 };
 
 // The oldest first, as the spreadsheet reads; a day's sales stay in the
@@ -60,11 +66,12 @@ export type NusrWorkbookOptions = {
 const oldestFirst = <T extends FiguredSale>(sales: readonly T[]) => [...sales].sort((a, b) => (a.soldOn < b.soldOn ? -1 : a.soldOn > b.soldOn ? 1 : 0));
 
 // The download's sheets, NUSR first, for writeXlsx.
-export function nusrWorkbook(sales: readonly FiguredSale[], options: NusrWorkbookOptions): Sheet[] {
+export function nusrWorkbook<T extends FiguredSale>(sales: readonly T[], options: NusrWorkbookOptions<T>): Sheet[] {
   const timeZone = options.timeZone ?? SHOP_TIME_ZONE;
   const ordered = oldestFirst(sales);
+  const stickersOf = options.stickersOf;
   return [
-    nusrSheet(ordered, options.title),
+    nusrSheet(ordered, options.title, PLAIN, undefined, stickersOf && ((index) => stickersOf(ordered[index]))),
     summarySheet(ordered, options.title, options.generatedAt, timeZone),
     comparisonSheet(options.comparison, monthIn(options.generatedAt, timeZone), options.title),
   ];
@@ -132,6 +139,14 @@ const APP_COLUMNS: SheetColumn[] = [
   { heading: SALE_LABELS.bonusAdjustment, width: 17, style: "money" },
 ];
 
+// A sale's stickers and plates, from the Sticker & Plate log: AR and AS on
+// NUSR's download, the numbers in one and what each is in the other, in
+// the same order. Not on the Rebates tab's.
+const STICKER_COLUMNS: SheetColumn[] = [
+  { heading: NUSR_STICKER_HEADINGS.numbers, width: 17 },
+  { heading: NUSR_STICKER_HEADINGS.kinds, width: 19 },
+];
+
 // The rebates the shop keeps in AO to AQ after a blank AN, as its own NUSR
 // sheet has them: on the Rebates tab's download, which moves the app's
 // four columns along to AR to AU.
@@ -141,19 +156,22 @@ const REBATE_SHEET_COLUMNS: SheetColumn[] = [
 ];
 
 // Where a sheet's columns go: the spreadsheet's, the rebates' on the
-// Rebates tab's download, then the app's, whose letters the formulas use.
+// Rebates tab's download, then the app's, whose letters the formulas use,
+// then the stickers' on NUSR's own.
 type Layout = {
   columns: SheetColumn[];
   holdbackRate: string;
   bonusRate: string;
   bonusAdjustment: string;
   rebates: Record<RebateColumn, string> | null;
+  stickers: boolean;
   last: string;
 };
 
-function layout(withRebates: boolean): Layout {
-  const columns = [...SPREADSHEET_COLUMNS, ...(withRebates ? REBATE_SHEET_COLUMNS : []), ...APP_COLUMNS];
-  const app = columns.length - APP_COLUMNS.length;
+function layout(withRebates: boolean, withStickers: boolean): Layout {
+  const before = [...SPREADSHEET_COLUMNS, ...(withRebates ? REBATE_SHEET_COLUMNS : [])];
+  const columns = [...before, ...APP_COLUMNS, ...(withStickers ? STICKER_COLUMNS : [])];
+  const app = before.length;
   const rebate = (offset: number) => columnLetters(SPREADSHEET_COLUMNS.length + offset);
   return {
     columns,
@@ -161,14 +179,15 @@ function layout(withRebates: boolean): Layout {
     bonusRate: columnLetters(app + 2),
     bonusAdjustment: columnLetters(app + 3),
     rebates: withRebates ? { holdback: rebate(1), retailRewards: rebate(2), addlHoldback: rebate(3) } : null,
+    stickers: withStickers,
     last: columnLetters(columns.length - 1),
   };
 }
 
-// NUSR's own download: A to AQ.
-const PLAIN = layout(false);
+// NUSR's own download: A to AS, the stickers in AR and AS.
+const PLAIN = layout(false, true);
 // The Rebates tab's: A to AU, the rebates in AO to AQ.
-const WITH_REBATES = layout(true);
+const WITH_REBATES = layout(true, false);
 
 // A sale's row, r being its row number: what was typed, and each figure as
 // the spreadsheet's formula over the row's own cells, with the value
@@ -177,8 +196,10 @@ const WITH_REBATES = layout(true);
 // PROFIT is kept to the cent, as saleFigures keeps it: amounts added up in
 // dollars can come out a hair under (502.999999999997 for 503), and a bonus
 // on it that's an exact half cent would then round the other way. With the
-// rebate columns, the sale's rebates go in them.
-function saleRow(sale: FiguredSale, r: number, at: Layout, rebates: RebateCells | null): Cell[] {
+// rebate columns, the sale's rebates go in them; with the stickers', its
+// stickers and plates, one after another ("12345, 67890").
+function saleRow(sale: FiguredSale, r: number, at: Layout, rebates: RebateCells | null, stickers: readonly StickerEntryFields[]): Cell[] {
+  const listed = (words: string[]) => (words.length ? words.join(", ") : null);
   const f = sale.figures;
   const figure = (formula: string, value: CellValue): Cell => ({ formula, value });
   return [
@@ -228,6 +249,9 @@ function saleRow(sale: FiguredSale, r: number, at: Layout, rebates: RebateCells 
     sale.holdbackRateBp / 10_000,
     sale.bonusRateBp / 10_000,
     dollars(sale.bonusAdjustment),
+    ...(at.stickers
+      ? [listed(stickers.map(({ stickerNumber }) => stickerNumber)), listed(stickers.map(({ plateClass }) => entryLabel(plateClass)))]
+      : []),
   ];
 }
 
@@ -264,8 +288,14 @@ const columnIndex = (letters: string) => [...letters].reduce((index, letter) => 
 // The NUSR sheet: the headings, a row per sale, then the totals, frozen,
 // filtered and set to print as the shop would want it on paper. With the
 // rebate columns, each sale's rebates (rebatesOf, by its place in `sales`)
-// and their TOTAL.
-function nusrSheet(sales: readonly FiguredSale[], title: string, at: Layout = PLAIN, rebatesOf: (index: number) => RebateCells | null = () => null): Sheet {
+// and their TOTAL; with the stickers', each sale's (stickersOf, the same).
+function nusrSheet(
+  sales: readonly FiguredSale[],
+  title: string,
+  at: Layout,
+  rebatesOf: (index: number) => RebateCells | null = () => null,
+  stickersOf: (index: number) => readonly StickerEntryFields[] = () => [],
+): Sheet {
   const totals = saleTotals(sales);
   const lastSale = sales.length + 1;
   // A blank row under the sales, inside the TOTAL row's sums, so a row
@@ -304,7 +334,7 @@ function nusrSheet(sales: readonly FiguredSale[], title: string, at: Layout = PL
     columns: at.columns.map(({ width, style }): Column => ({ width, style })),
     rows: [
       at.columns.map(({ heading, head }) => (heading ? { value: heading, style: head ?? "header" } : null)),
-      ...sales.map((sale, i) => saleRow(sale, i + 2, at, rebates[i])),
+      ...sales.map((sale, i) => saleRow(sale, i + 2, at, rebates[i], stickersOf(i))),
       [],
       totalRow,
       averageRow,
