@@ -4,7 +4,7 @@ import { DrizzleQueryError, and, asc, desc, eq, gte, inArray, isNull, lt, lte, s
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 
 import { withShop, type ShopTransaction } from "@/db";
-import { auditLog, customerVehicles, customers, rebateInvoices, rebateLines, unitSales, users } from "@/db/schema";
+import { auditLog, customerVehicles, customers, rebateInvoices, rebateLines, stickerPlateLog, unitSales, users } from "@/db/schema";
 import { checkCustomer, vehicleLabel } from "@/lib/customer-rules";
 import { containsPattern, listPage, listSearchWords, type ListPage } from "@/lib/diagnose-list-rules";
 import { isUuid } from "@/lib/diagnose-rules";
@@ -163,7 +163,8 @@ const alreadyLogged = (sale: SaleFields): SaleProblem => ({
 
 // What a search looks through: the customer's name, phone (also as bare
 // digits) and address, the unit, its VIN, the salesman, finance company,
-// COMS # and notes. Every word has to be somewhere, any order and any case,
+// COMS #, notes, and the stickers and plates logged with the sale on the
+// Sticker & Plate log. Every word has to be somewhere, any order and any case,
 // as on the other lists.
 function saleSearch(query: string): SQL | undefined {
   const words = listSearchWords(query);
@@ -171,7 +172,8 @@ function saleSearch(query: string): SQL | undefined {
   const text = sql`concat_ws(' ', ${unitSales.customerName}, ${unitSales.customerPhone},
     regexp_replace(coalesce(${unitSales.customerPhone}, ''), '[^0-9]', '', 'g'), ${unitSales.customerAddress},
     ${unitSales.unitYear}::text, ${unitSales.unitModel}, ${unitSales.vin}, ${unitSales.category}, ${unitSales.salesperson},
-    ${unitSales.financeCompany}, ${unitSales.comsNumber}, ${unitSales.notes})`;
+    ${unitSales.financeCompany}, ${unitSales.comsNumber}, ${unitSales.notes},
+    (select string_agg(${stickerPlateLog.stickerNumber}, ' ') from ${stickerPlateLog} where ${stickerPlateLog.saleId} = ${unitSales.id}))`;
   return sql`${text} ilike all (array[${sql.join(
     words.map((word) => sql`${containsPattern(word)}`),
     sql`, `,

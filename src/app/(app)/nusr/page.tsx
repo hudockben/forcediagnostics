@@ -186,7 +186,7 @@ async function Nusr({ searchParams }: { searchParams: PageProps<"/nusr">["search
           />
         </div>
         <div className="mt-4">
-          <ListSearch query={filters.query} path={path} label="Search the NUSR" placeholder="Customer, phone, VIN, model, COMS #…">
+          <ListSearch query={filters.query} path={path} label="Search the NUSR" placeholder="Customer, phone, VIN, model, COMS #, plate #…">
             <Results
               log={log}
               filters={filters}
