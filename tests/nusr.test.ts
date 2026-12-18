@@ -68,7 +68,7 @@ import {
 import { ADMIN_SECTIONS, allows, can, needsPasswordSession } from "../src/lib/permissions";
 import { ROLES } from "../src/lib/roles";
 import type { CurrentUser } from "../src/lib/session";
-import { addStock, getStickerEntry, getStickerStock, logSticker, stickersForCustomer, stickersForSale } from "../src/lib/sticker-log";
+import { addStock, getStickerEntry, getStickerStock, logSticker, stickersForCustomer, stickersForSale, stickersForSales } from "../src/lib/sticker-log";
 import { PICK_STICKER_KIND, STICKER_NEEDS_CUSTOMER, checkSaleSticker, nextOfEachKind } from "../src/lib/sticker-log-rules";
 
 // A sale as the form sends it: everything typed, the rest blank.
@@ -694,6 +694,16 @@ describe("the log", () => {
     assert.deepEqual(await updateSale(manager, nobody, { ...theirs, sticker: { stickerNumber: "T4", stickerKind: "sticker" } }), { error: STICKER_NEEDS_CUSTOMER, field: "stickerNumber" });
     assert.deepEqual(await updateSale(manager, nobody, { ...theirs, addCustomer: "on", sticker: { stickerNumber: "T4", stickerKind: "sticker" } }), { ok: true });
     assert.equal((await stickersForSale(manager.shop.id, nobody))[0].customerName, "Walk In");
+
+    // The log shows each sale's, by sale; a sale with none has none.
+    assert.deepEqual(await stickersForSales(manager.shop.id, [result.id, handed.id, forgot, nobody, "not-a-uuid"]), {
+      [result.id]: [{ stickerNumber: "C1-7001", plateClass: 1 }],
+      [handed.id]: [{ stickerNumber: "93Y80", plateClass: 2 }],
+      [forgot]: [{ stickerNumber: "T3", plateClass: null }],
+      [nobody]: [{ stickerNumber: "T4", plateClass: null }],
+    });
+    assert.deepEqual(await stickersForSales(manager.shop.id, []), {});
+    assert.deepEqual(await stickersForSales(other.shop.id, [result.id]), {});
 
     // Removing the sale keeps the sticker, its customer's, untied.
     const removed = await removeSale(manager, forgot);

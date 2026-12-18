@@ -6,6 +6,7 @@ import { LoadingLine } from "@/components/app/ui";
 import { findSales, unitsByMonth } from "@/lib/nusr";
 import { filtersNarrowing, filtersSearch, filtersTitle, formatDay, parseSaleFilters, saleTotals, shopToday, shopYear } from "@/lib/nusr-rules";
 import { requireCapability } from "@/lib/session";
+import { stickersForSales } from "@/lib/sticker-log";
 
 import { PrintButton, WidePage } from "../forms";
 import { SalesTable } from "../sales-table";
@@ -32,6 +33,7 @@ async function Printout({ searchParams }: { searchParams: PageProps<"/nusr/print
   const filters = parseSaleFilters(params, thisYear);
   const summaryOnly = params.summary === "only";
   const [sales, comparison] = await Promise.all([findSales(user.shop.id, filters, "oldest"), unitsByMonth(user.shop.id, filters)]);
+  const stickers = summaryOnly ? {} : await stickersForSales(user.shop.id, sales.map((sale) => sale.id));
   const title = filtersTitle(filters);
   return (
     <WidePage className="space-y-4">
@@ -63,7 +65,7 @@ async function Printout({ searchParams }: { searchParams: PageProps<"/nusr/print
                 laid out to fit. */}
             {!summaryOnly && (
               <div className="overflow-x-auto print:overflow-visible">
-                <SalesTable sales={sales} totals={saleTotals(sales)} columns={params.columns === "all" ? "all" : "key"} variant="print" />
+                <SalesTable sales={sales} totals={saleTotals(sales)} columns={params.columns === "all" ? "all" : "key"} variant="print" stickers={stickers} />
               </div>
             )}
             <div className={`overflow-x-auto print:overflow-visible ${summaryOnly ? "" : "mt-6 break-before-page"}`}>

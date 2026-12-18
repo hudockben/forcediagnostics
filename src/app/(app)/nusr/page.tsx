@@ -23,7 +23,7 @@ import {
   type SaleFilters,
 } from "@/lib/nusr-rules";
 import { requireCapability } from "@/lib/session";
-import { stickersForSale } from "@/lib/sticker-log";
+import { stickersForSale, stickersForSales, type SaleStickers } from "@/lib/sticker-log";
 import { entryLabel } from "@/lib/sticker-log-rules";
 
 import { ListSearch } from "../diagnose/list-search";
@@ -63,6 +63,8 @@ async function Nusr({ searchParams }: { searchParams: PageProps<"/nusr">["search
     typeof params.logged === "string" ? getSale(user.shop.id, params.logged) : Promise.resolve(null),
     typeof params.logged === "string" ? stickersForSale(user.shop.id, params.logged) : Promise.resolve([]),
   ]);
+  // The sticker or plate logged with each sale on this page.
+  const stickers = await stickersForSales(user.shop.id, log.items.map((sale) => sale.id));
   const extra = { columns: columns === "all" ? "all" : null };
   // The address as it stands, and the list's own path for the search box
   // and pages (which carry the search themselves).
@@ -194,6 +196,7 @@ async function Nusr({ searchParams }: { searchParams: PageProps<"/nusr">["search
               search={search}
               everyYear={`/nusr${filtersSearch({ ...filters, year: null, month: null }, thisYear, extra)}`}
               comsNumbers={suggestions.comsNumbers}
+              stickers={stickers}
             />
           </ListSearch>
         </div>
@@ -221,6 +224,7 @@ function Results({
   search,
   everyYear,
   comsNumbers,
+  stickers,
 }: {
   log: SaleLog;
   filters: SaleFilters;
@@ -231,6 +235,7 @@ function Results({
   // The same search and filters across every year.
   everyYear: string;
   comsNumbers: string[];
+  stickers: SaleStickers;
 }) {
   // The Not paid off list: its units can be ticked and marked paid off together.
   const ticking = filters.status === "unpaid" && log.items.length > 0;
@@ -271,7 +276,7 @@ function Results({
           {/* A fresh count of the tick boxes for each page and search of the list. */}
           {ticking && <MarkPaidForm key={`${search}|${log.page}`} formId={MARK_PAID_FORM} back={search} today={shopToday()} comsNumbers={comsNumbers} />}
           <div className="-mx-5 mt-4 overflow-x-auto border-y border-white/10 sm:-mx-6">
-            <SalesTable sales={log.items} totals={totals} columns={columns} variant="screen" back={log.page > 1 ? `${search}${search ? "&" : ""}page=${log.page}` : search} ticking={ticking} />
+            <SalesTable sales={log.items} totals={totals} columns={columns} variant="screen" back={log.page > 1 ? `${search}${search ? "&" : ""}page=${log.page}` : search} ticking={ticking} stickers={stickers} />
           </div>
           <div className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
             <p className="font-mono text-xs text-ink-muted" data-list-range>
