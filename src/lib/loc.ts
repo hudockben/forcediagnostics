@@ -13,7 +13,11 @@ import {
   importedUnitInput,
   locTabQuery,
   locUnitIndex,
+  onTheList,
+  readLocMatchChange,
   type LocImportOutcome,
+  type LocMatchChange,
+  type LocSeen,
   type LocTabQuery,
   type LocTabUnit,
 } from "@/lib/loc-import-rules";
@@ -519,6 +523,7 @@ const tabColumns = {
   onLoc: locUnits.onLoc,
   paidOffOn: locUnits.paidOffOn,
   soldOn: locUnits.soldOn,
+  tradeSaleId: locUnits.tradeSaleId,
 };
 
 // The LOC tab's units an import's could be (see locTabQuery), with every
@@ -626,6 +631,98 @@ export async function importLocUnits(
       cost: added.reduce((sum, unit) => sum + (unit.costCents ?? 0), 0),
     });
     return { outcomes };
+  });
+}
+
+// --- Making the tab match a sheet --------------------------------------------------------
+
+export type LocMatchDone = { made: number; skipped: number };
+
+const stillAsSeen = (row: Row, seen: LocSeen) =>
+  row.onLoc === seen.onLoc && row.cost === seen.cost && row.freeFloorEnds === seen.freeFloorEnds && row.soldOn === seen.soldOn && row.paidOffOn === seen.paidOffOn;
+
+// Saves one batch of the changes an import's preview planned to make the
+// LOC tab match the sheet (locMatchPlan) and the user confirmed: a unit
+// put in the sheet's section, at its cost, with its free floor's last day;
+// an extra copy of a unit removed, while the copy it leaves is still on
+// the list; a unit on no row of the sheet removed. Each is made only to a
+// unit on the list that's still as the preview saw it, so nothing done on
+// the tab since is undone (it's skipped); another shop's units aren't
+// found at all. A unit moved onto the LOC isn't paid off any more; a sold
+// unit still owed isn't moved off it here (paid off, it's marked with the
+// day). One at a time per shop, with imports (the same lock). Each change
+// is in the Activity log as the unit's own, and the batch as
+// loc_units.matched, with its counts.
+export async function matchLocToSheet(actor: CurrentUser, input: { matchId: unknown; fileName: unknown; changes: unknown }): Promise<LocMatchDone | { error: string }> {
+  if (!isUuid(input.matchId)) return { error: "Those changes couldn't be read. Reload the page and try again." };
+  const list = Array.isArray(input.changes) ? (input.changes as unknown[]) : null;
+  if (!list || list.length === 0) return { error: "There were no changes in that batch." };
+  if (list.length > MAX_LOC_IMPORT_BATCH) return { error: "That batch is too big. Reload the page and try again." };
+  const changes = list.map(readLocMatchChange);
+  const read = changes.filter((change): change is LocMatchChange => change !== null && isUuid(change.id) && (!("kept" in change) || isUuid(change.kept)));
+  if (read.length !== changes.length || new Set(read.map((change) => change.id)).size !== read.length) {
+    return { error: "Those changes couldn't be read. Reload the page and try again." };
+  }
+  const fileName = cutText(typeof input.fileName === "string" ? input.fileName.replace(/\u0000/g, "") : "", 255);
+
+  return withShop(actor.shop.id, async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('loc-import'), hashtext(${actor.shop.id}))`);
+    const ids = [...new Set(read.flatMap((change) => [change.id, ...("kept" in change ? [change.kept] : [])]))];
+    const rows = await selectUnits(tx).where(inArray(locUnits.id, ids)).orderBy(asc(locUnits.id)).for("update", { of: locUnits });
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const removed = new Set<string>();
+    const done = { moved: 0, costs: 0, dates: 0, copies: 0, extras: 0, skipped: 0 };
+    for (const change of read) {
+      const row = byId.get(change.id);
+      if (!row || !onTheList(row) || !stillAsSeen(row, change.seen)) {
+        done.skipped++;
+        continue;
+      }
+      const unit = fieldsOf(row);
+      if ("remove" in change) {
+        // A copy goes only while the one it leaves is on the list.
+        const kept = "kept" in change ? byId.get(change.kept) : undefined;
+        if (change.remove === "copy" && (!kept || !onTheList(kept) || removed.has(kept.id))) {
+          done.skipped++;
+          continue;
+        }
+        await tx.delete(locUnits).where(eq(locUnits.id, row.id));
+        removed.add(row.id);
+        await audit(tx, actor, "loc_unit.removed", row.id, {
+          ...unitSummary(unit),
+          cost: unit.cost,
+          section: sectionOf(unit),
+          ...(row.tradeSaleId ? { tradeSaleId: row.tradeSaleId } : {}),
+          why: change.remove,
+          ...(kept ? { kept: kept.stockNumber ?? locUnitLabel(kept) } : {}),
+          matched: fileName,
+        });
+        done[change.remove === "copy" ? "copies" : "extras"]++;
+        continue;
+      }
+      const { set } = change;
+      // Sold and still owed, it stays on the LOC until it's paid off.
+      const moving = set.onLoc !== undefined && set.onLoc !== unit.onLoc && !(unit.soldOn !== null && unit.onLoc);
+      const after: LocUnitFields = {
+        ...unit,
+        ...(moving ? { onLoc: set.onLoc, paidOffOn: set.onLoc ? null : unit.paidOffOn } : {}),
+        ...(set.cost !== undefined ? { cost: set.cost } : {}),
+        ...(set.freeFloorEnds !== undefined ? { freeFloorEnds: set.freeFloorEnds } : {}),
+      };
+      const { fields, changes: what } = changesOf(unit, after);
+      if (fields.length === 0) {
+        done.skipped++;
+        continue;
+      }
+      await tx.update(locUnits).set(toColumns(after)).where(eq(locUnits.id, row.id));
+      await audit(tx, actor, "loc_unit.updated", row.id, { ...unitSummary(after), fields, changes: what, matched: fileName });
+      if (fields.includes("onLoc")) done.moved++;
+      if (fields.includes("cost")) done.costs++;
+      if (fields.includes("freeFloorEnds")) done.dates++;
+    }
+    const made = read.length - done.skipped;
+    await audit(tx, actor, "loc_units.matched", String(input.matchId), { fileName, ...done });
+    return { made, skipped: done.skipped };
   });
 }
 

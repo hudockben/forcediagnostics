@@ -31,6 +31,7 @@ import {
   locTabForImport,
   locUnitForVin,
   markLocUnits,
+  matchLocToSheet,
   removeLocUnit,
   tradeInsForSale,
   updateLocUnit,
@@ -40,12 +41,16 @@ import {
   balanceWithLoc,
   findLocHeader,
   locColumns,
+  locMatchChanges,
+  locMatchPlan,
   locTabQuery,
   parseLocDate,
   planLocImport,
+  readLocMatchChange,
   sameLocUnit,
   stockMatchKey,
   type LocImportRow,
+  type LocMatchChange,
   type LocTabUnit,
 } from "../src/lib/loc-import-rules";
 import {
@@ -533,6 +538,94 @@ describe("the same unit, and the sheet balanced with the LOC tab", () => {
     assert.equal(onLoc.balanced, true);
   });
 
+  test("making the tab match the sheet: each unit in the sheet's section, at its cost and free floor; one copy kept; what the sheet hasn't removed", () => {
+    const plan = planLocImport(SHEET, 0, locColumns(SHEET[0]), { section: "loc" });
+    const row = (stock: string) => plan.units.find((unit) => unit.stockNumber === stock)!;
+    // The tab as the sheet has it, then: 168072 on the LOC, 190700 at
+    // another cost, 8058691 a free floor off, 099837 twice (the copy
+    // without its zero added first, on the LOC), a unit the sheet hasn't,
+    // a trade-in it hasn't, and 8071708 sold and still owed.
+    const tab = [
+      tabUnit("copy", { ...row("099837"), stockNumber: "99837", onLoc: true }),
+      ...plan.units.map((unit) => tabUnit(`u${unit.row}`, { ...unit })),
+      tabUnit("extra", { stockNumber: "333333", model: "Ranger 150", cost: 654200 }),
+      tabUnit("trade", { stockNumber: "T55", model: "Sportsman 570", cost: 450000, onLoc: false, tradeSaleId: "sale" }),
+    ].map((unit) => {
+      if (unit.stockNumber === "168072") return { ...unit, onLoc: true };
+      if (unit.stockNumber === "190700") return { ...unit, cost: 1000000 };
+      if (unit.stockNumber === "8058691") return { ...unit, freeFloorEnds: "2026-12-30" };
+      if (unit.stockNumber === "8071708") return { ...unit, onLoc: true, soldOn: "2026-11-01" };
+      return unit;
+    });
+    const match = locMatchPlan(balanceWithLoc(plan.units, tab));
+    assert.deepEqual(
+      match.updates.map(({ row, unit, set }) => [row.row, unit.id, set]),
+      [
+        [6, "u6", { onLoc: false }],
+        [14, "u14", { freeFloorEnds: "2026-12-23" }],
+        [15, "u15", { cost: 994400 }],
+      ],
+    );
+    // 099837 as the sheet writes it, in its section, stays; 8071708 isn't
+    // moved off the LOC (sold, it's paid off then, on its day).
+    assert.deepEqual(match.copies.map(({ row, unit, kept }) => [row.row, unit.id, kept.id]), [[8, "copy", "u8"]]);
+    assert.deepEqual(match.extras.map((unit) => unit.id), ["extra", "trade"]);
+
+    // What's sent: what the preview saw of each, less the extras kept.
+    const changes = locMatchChanges(match, new Set(["trade"]));
+    assert.deepEqual(changes.map((change) => [change.id, "set" in change ? change.set : change.remove]), [
+      ["u6", { onLoc: false }],
+      ["u14", { freeFloorEnds: "2026-12-23" }],
+      ["u15", { cost: 994400 }],
+      ["copy", "copy"],
+      ["extra", "extra"],
+    ]);
+    assert.deepEqual(changes[3], { id: "copy", seen: { onLoc: true, cost: 1023300, freeFloorEnds: "2026-08-08", soldOn: null, paidOffOn: null }, remove: "copy", kept: "u8" });
+    for (const change of changes) assert.deepEqual(readLocMatchChange(JSON.parse(JSON.stringify(change))), change);
+
+    // Made, the tab is the sheet, but for the sold unit still owed.
+    const removed = new Set(changes.filter((change) => "remove" in change).map((change) => change.id));
+    const made = tab.flatMap((unit) => {
+      if (removed.has(unit.id)) return [];
+      const change = changes.find((each): each is Extract<LocMatchChange, { set: unknown }> => each.id === unit.id && "set" in each);
+      return [change ? { ...unit, ...change.set } : unit];
+    });
+    const after = balanceWithLoc(plan.units, made);
+    assert.deepEqual(after.moved.map(({ unit }) => unit.id), ["u9"]);
+    assert.deepEqual([after.twice, after.costs, after.notOnSheet.map((unit) => unit.id)], [[], [], ["trade"]]);
+    assert.deepEqual(locMatchPlan(after), { updates: [], copies: [], extras: [made.find((unit) => unit.id === "trade")] });
+  });
+
+  test("a change as the browser sends it is checked again: what it saw, and one thing to do", () => {
+    const seen = { onLoc: true, cost: 376400, freeFloorEnds: "2026-10-11", soldOn: null, paidOffOn: null };
+    assert.deepEqual(readLocMatchChange({ id: "a", seen, set: { onLoc: false, cost: 376500, freeFloorEnds: "2026-10-12", other: 1 } }), {
+      id: "a",
+      seen,
+      set: { onLoc: false, cost: 376500, freeFloorEnds: "2026-10-12" },
+    });
+    assert.deepEqual(readLocMatchChange({ id: "a", seen, remove: "extra" }), { id: "a", seen, remove: "extra" });
+    for (const bad of [
+      null,
+      "a",
+      { id: "a", seen },
+      { id: "a", seen, set: {} },
+      { id: "a", seen, set: { cost: -1 } },
+      { id: "a", seen, set: { cost: 1.5 } },
+      { id: "a", seen, set: { onLoc: "yes" } },
+      { id: "a", seen, set: { freeFloorEnds: "2026-02-30" } },
+      { id: "a", seen, set: { cost: 1 }, remove: "extra" },
+      { id: "a", seen, remove: "copy" },
+      { id: "a", seen, remove: "copy", kept: "a" },
+      { id: "a", seen, remove: "all" },
+      { id: "a", seen: { ...seen, cost: "376400" }, remove: "extra" },
+      { id: "a", seen: { ...seen, soldOn: "soon" }, remove: "extra" },
+      { id: "", seen, remove: "extra" },
+      { seen, remove: "extra" },
+    ]) {
+      assert.equal(readLocMatchChange(bad), null, JSON.stringify(bad));
+    }
+  });
+
   test("what the preview asks the tab for: the stock #s the units go by, their whole VINs, and whether any has neither", () => {
     assert.deepEqual(locTabQuery([{ stockNumber: "097695", vin: null }, { stockNumber: null, vin: "4XARRU997V8071708" }, { stockNumber: null, vin: "SERIAL1" }]), {
       stocks: ["97695", "8071708"],
@@ -810,6 +903,112 @@ describe("the LOC", () => {
     assert.deepEqual(await locTabForImport(elsewhere.shop.id, locTabQuery(plan.units)), []);
     assert.ok("error" in (await locTabForImport(shop.shop.id, { stocks: "168072", vins: [] })));
     assert.ok("error" in (await locTabForImport(shop.shop.id, { stocks: ["x".repeat(21)], vins: [] })));
+  });
+
+  test("making the tab match the sheet: as the preview planned it, only what's still as it saw it, each in the Activity log", async () => {
+    const shop = await createManager(`lk${suffix}`);
+    const plan = planLocImport(SHEET, 0, locColumns(SHEET[0]), { section: "loc" });
+    const imported = await importLocUnits(shop, { importId: randomUUID(), fileName: "LOC.xlsx", units: plan.units });
+    assert.ok("outcomes" in imported);
+    const unitWith = async (stock: string) => (await list(shop)).units.find((unit) => unit.stockNumber === stock)!;
+    const edit = async (stock: string, values: Record<string, string>) => {
+      const unit = await unitWith(stock);
+      assert.deepEqual(await updateLocUnit(shop, unit.id, { ...locValues(unit), ...values }), { ok: true });
+      return unit.id;
+    };
+    // The tab, since: 168072 put on the LOC, 8053120 paid off (ours), 190700
+    // at another cost, 8058691 a free floor off, 099837 there twice, and
+    // two units the sheet hasn't.
+    const moved = await edit("168072", { section: "loc" });
+    const paid = await edit("8053120", { section: "owned", paidOffOn: "2026-11-30" });
+    const dearer = await edit("190700", { cost: "10000" });
+    await edit("8058691", { freeFloorEnds: "2026-12-30" });
+    const copy = await add(shop, { stockNumber: "99837", model: "Spm 570 Trail - Sunset Red", cost: "10233", freeFloorEnds: "2026-08-08", section: "owned" });
+    const extra = await add(shop, { stockNumber: "333333", model: "Ranger 150", cost: "6542" });
+    const changed = await add(shop, { stockNumber: "444444", model: "Ranger 150", cost: "6542" });
+
+    const tab = await locTabForImport(shop.shop.id, locTabQuery(plan.units));
+    assert.ok(Array.isArray(tab));
+    const match = locMatchPlan(balanceWithLoc(plan.units, tab));
+    const changes = locMatchChanges(match);
+    assert.equal(changes.length, 7);
+    // Corrected on the tab after the preview looked: left as it is.
+    await edit("444444", { cost: "6600" });
+
+    const matchId = randomUUID();
+    assert.deepEqual(await matchLocToSheet(shop, { matchId, fileName: "LOC.xlsx", changes }), { made: 6, skipped: 1 });
+    const now = await locTabForImport(shop.shop.id, locTabQuery(plan.units));
+    assert.ok(Array.isArray(now));
+    const after = balanceWithLoc(plan.units, now);
+    assert.deepEqual([after.twice, after.moved, after.costs], [[], [], []]);
+    assert.deepEqual(after.notOnSheet.map((unit) => unit.stockNumber), ["444444"]);
+    assert.deepEqual(locMatchPlan(after).updates, []);
+    assert.equal(await getLocUnit(shop.shop.id, copy), null);
+    assert.equal(await getLocUnit(shop.shop.id, extra), null);
+    assert.equal((await getLocUnit(shop.shop.id, changed))?.cost, 660000);
+    assert.equal((await getLocUnit(shop.shop.id, moved))?.onLoc, false);
+    // Back on the LOC, it isn't paid off.
+    const back = await getLocUnit(shop.shop.id, paid);
+    assert.deepEqual([back?.onLoc, back?.paidOffOn], [true, null]);
+    assert.equal((await getLocUnit(shop.shop.id, dearer))?.cost, 994400);
+    assert.equal((await unitWith("8058691")).freeFloorEnds, "2026-12-23");
+
+    // The Activity log: the batch, and each unit's own.
+    const [batch] = await systemDb.select().from(auditLog).where(eq(auditLog.targetId, matchId));
+    assert.deepEqual(batch.details, { fileName: "LOC.xlsx", moved: 2, costs: 1, dates: 1, copies: 1, extras: 1, skipped: 1 });
+    const said = describeAuditEntry(batch);
+    assert.equal(said.summary, "Made the LOC match LOC.xlsx");
+    assert.deepEqual(said.facts, [
+      { label: "Moved to the sheet's section", value: "2" },
+      { label: "Cost corrected", value: "1" },
+      { label: "Free floor corrected", value: "1" },
+      { label: "Extra copies removed", value: "1" },
+      { label: "Not on the sheet, removed", value: "1" },
+      { label: "Changed since, left as they were", value: "1" },
+    ]);
+    const entry = async (id: string, action: string) => (await systemDb.select().from(auditLog).where(and(eq(auditLog.targetId, id), eq(auditLog.action, action))).orderBy(auditLog.createdAt)).at(-1)!;
+    const movedEntry = describeAuditEntry(await entry(moved, "loc_unit.updated"));
+    assert.equal(movedEntry.summary, 'Corrected 2026 RZR 900 50" - Zenith Blue (stock # 168072) on the LOC to match LOC.xlsx');
+    assert.deepEqual(movedEntry.facts, [{ label: "On the LOC or ours", value: "On the LOC → We own" }]);
+    const copyEntry = describeAuditEntry(await entry(copy, "loc_unit.removed"));
+    assert.equal(copyEntry.summary, "Removed 2026 Spm 570 Trail - Sunset Red (stock # 99837) from the LOC to match LOC.xlsx");
+    assert.ok(copyEntry.facts.some((fact) => fact.label === "Why" && fact.value === "The same unit was on the LOC twice: 099837 kept"));
+    assert.ok(describeAuditEntry(await entry(extra, "loc_unit.removed")).facts.some((fact) => fact.label === "Why" && fact.value === "Not on the sheet"));
+
+    // Again: done already, so nothing's done.
+    assert.deepEqual(await matchLocToSheet(shop, { matchId: randomUUID(), fileName: "LOC.xlsx", changes }), { made: 0, skipped: 7 });
+    // A copy goes only while the one it leaves is on the list.
+    const twin = await add(shop, { stockNumber: "0333333", model: "Ranger 150", cost: "6542" });
+    const lone = await add(shop, { stockNumber: "333333", model: "Ranger 150", cost: "6542" });
+    const seenOf = (unit: LocTabUnit) => ({ onLoc: unit.onLoc, cost: unit.cost, freeFloorEnds: unit.freeFloorEnds, soldOn: unit.soldOn, paidOffOn: unit.paidOffOn });
+    const twinUnit = (await locTabForImport(shop.shop.id, { stocks: ["333333"], vins: [] })) as LocTabUnit[];
+    const [first, second] = [twinUnit.find((unit) => unit.id === twin)!, twinUnit.find((unit) => unit.id === lone)!];
+    assert.deepEqual(
+      await matchLocToSheet(shop, {
+        matchId: randomUUID(),
+        fileName: "x",
+        changes: [
+          { id: twin, seen: seenOf(first), remove: "copy", kept: lone },
+          { id: lone, seen: seenOf(second), remove: "copy", kept: twin },
+        ],
+      }),
+      { made: 1, skipped: 1 },
+    );
+    // Another shop's units aren't found, let alone changed.
+    const extras = async () => ((await locTabForImport(shop.shop.id, { stocks: [], vins: [] })) as LocTabUnit[]).filter((unit) => unit.stockNumber === "333333" || unit.stockNumber === "444444");
+    const theirs = await extras();
+    assert.equal(theirs.length, 2);
+    const removeAll = theirs.map((unit): LocMatchChange => ({ id: unit.id, seen: seenOf(unit), remove: "extra" }));
+    assert.deepEqual(await matchLocToSheet(other, { matchId: randomUUID(), fileName: "x", changes: removeAll }), { made: 0, skipped: 2 });
+    assert.equal((await extras()).length, 2);
+    // What can't be read isn't done at all.
+    assert.ok("error" in (await matchLocToSheet(shop, { matchId: "nope", fileName: "x", changes: removeAll })));
+    assert.ok("error" in (await matchLocToSheet(shop, { matchId: randomUUID(), fileName: "x", changes: [] })));
+    assert.ok("error" in (await matchLocToSheet(shop, { matchId: randomUUID(), fileName: "x", changes: [...removeAll, { id: "x" }] })));
+    assert.ok("error" in (await matchLocToSheet(shop, { matchId: randomUUID(), fileName: "x", changes: [removeAll[0], removeAll[0]] })));
+    assert.ok("error" in (await matchLocToSheet(shop, { matchId: randomUUID(), fileName: "x", changes: [{ ...removeAll[0], id: "not-a-uuid" }] })));
+    assert.ok("error" in (await matchLocToSheet(shop, { matchId: randomUUID(), fileName: "x", changes: Array.from({ length: 501 }, () => removeAll[0]) })));
+    assert.equal((await extras()).length, 2);
   });
 
   test("a unit the NUSR has sold is shown beside it, and marked sold on the sale's day", async () => {

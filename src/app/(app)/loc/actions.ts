@@ -4,7 +4,7 @@ import { DrizzleQueryError } from "drizzle-orm";
 import { refresh } from "next/cache";
 import { RedirectType, redirect, unstable_rethrow } from "next/navigation";
 
-import { addLocUnit, importLocUnits, locTabForImport, markLocUnits, removeLocUnit, updateLocUnit } from "@/lib/loc";
+import { addLocUnit, importLocUnits, locTabForImport, markLocUnits, matchLocToSheet, removeLocUnit, updateLocUnit, type LocMatchDone } from "@/lib/loc";
 import type { LocImportOutcome, LocTabUnit } from "@/lib/loc-import-rules";
 import { LOC_VALUE_KEYS, locBack } from "@/lib/loc-rules";
 import { decodeSaleVin, type VinDecode } from "@/lib/nusr";
@@ -131,6 +131,20 @@ export async function importLocUnitsAction(input: { importId: string; fileName: 
       return importLocUnits(user, { importId: input?.importId, fileName: input?.fileName, units: input?.units });
     },
     { error: "Couldn't save that batch. Check the connection and try again." },
+  );
+}
+
+// One batch of the changes that make the LOC tab match the sheet being
+// imported, as its preview planned them and the user confirmed; the
+// browser sends them one after another, then checks the tab again.
+export async function matchLocTabAction(input: { matchId: string; fileName: string; changes: unknown }): Promise<LocMatchDone | { error: string }> {
+  return attempt<LocMatchDone | { error: string }>(
+    "make the LOC match a sheet",
+    async () => {
+      const user = await requireCapability("sales.log");
+      return matchLocToSheet(user, { matchId: input?.matchId, fileName: input?.fileName, changes: input?.changes });
+    },
+    { error: "Couldn't save those changes. Check the connection and try again." },
   );
 }
 
