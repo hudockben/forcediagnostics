@@ -387,7 +387,9 @@ describe("models, a unit as typed, and the list", () => {
     assert.equal(problem({ vin: "4XARSY99IV8000123" }), "vin");
     assert.equal(problem({ model: " " }), "model");
     assert.equal(problem({ unitYear: "27" }), "unitYear");
-    assert.equal(problem({ receivedOn: "" }), "receivedOn");
+    // Blank when it isn't known (a used unit from the shop's sheet); adding
+    // one from an invoice or the form still needs it (addStockUnits).
+    assert.equal(problem({ receivedOn: "" }), null);
     assert.equal(problem({ receivedOn: "2026-02-30" }), "receivedOn");
     assert.equal(problem({ cost: "lots" }), "cost");
     assert.equal(problem({ listPrice: "-5" }), "listPrice");

@@ -10,6 +10,8 @@
 // year comes off the front of the model ("2027 Rngr 1000 XP NSU Crew - Blue
 // Lab"). The VIN is what the sheet has, often only its last seven, which
 // the tab matches by the end of a whole VIN (sameVin in unit-list-rules.ts).
+// A unit with no Received date (the used ones the shop took in) comes in
+// with none, not today's, so its days in stock aren't made up.
 //
 // No server imports: the browser shows what will happen before anything is
 // saved, and the server checks every unit again as it saves it
@@ -134,7 +136,7 @@ function sheetDay(text: string): string | null {
 
 // What importing the rows would do: each row with a VIN is a unit, its
 // model year off the front of its model (or from a Year column, or a whole
-// VIN), its Received day (today's when it has none), and its cost and list
+// VIN), its Received day (none when it has none), and its cost and list
 // price; a row without a VIN is a model's heading or a total, and is left
 // out (with a note when it looks like a unit: a model with a date or a
 // price). A row the count column has as 0 isn't counted on the sheet, and
@@ -205,12 +207,12 @@ export function planUnitImport(rows: readonly string[][], headerRow: number, map
       continue;
     }
 
-    // The day it came in: today's when the sheet has none.
+    // The day it came in: none when the sheet has none (or has something
+    // that isn't a date), not today's.
     const receivedText = get("receivedOn");
-    let receivedOn = receivedText ? sheetDay(receivedText) : null;
+    const receivedOn = receivedText ? sheetDay(receivedText) : null;
     if (!receivedOn) {
-      note(receivedText ? `Received ${quoted(receivedText)} isn't a date: ${what} is imported as received today.` : `No Received date for ${what}: imported as received today.`);
-      receivedOn = today;
+      note(receivedText ? `Received ${quoted(receivedText)} isn't a date: ${what} is imported with no Received date.` : `No Received date for ${what}: imported with none.`);
     } else if (receivedOn > today) {
       note(`${what} was received ${formatDay(receivedOn)}, after today: check it.`);
     }
@@ -237,7 +239,7 @@ export function planUnitImport(rows: readonly string[][], headerRow: number, map
       modelNumber: get("modelNumber"),
       description: "",
       engineNumber: get("engineNumber"),
-      receivedOn,
+      receivedOn: receivedOn ?? "",
       cost: amount("cost"),
       listPrice: amount("listPrice"),
       soldOn: soldOn ?? "",

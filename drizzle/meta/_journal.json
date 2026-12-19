@@ -400,6 +400,13 @@
       "when": 1797538284789,
       "tag": "0056_sticker_plate_log_sale_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1797703050351,
+      "tag": "0057_stock_units_received_optional",
+      "breakpoints": true
     }
   ]
 }

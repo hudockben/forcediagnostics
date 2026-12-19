@@ -589,7 +589,9 @@ export type UnitFields = {
   modelNumber: string | null;
   description: string | null;
   engineNumber: string | null;
-  receivedOn: string;
+  // Null when the day it came in isn't known (a used unit on the shop's
+  // sheet with no Received date).
+  receivedOn: string | null;
   cost: Cents | null;
   listPrice: Cents | null;
   // Marked sold on the list; null while it's in stock.
@@ -617,8 +619,9 @@ export type UnitProblem = { error: string; field?: keyof UnitFields };
 const orNull = (value: string) => (value === "" ? null : value);
 
 // A unit as typed (or read from an invoice and checked), checked: its VIN
-// and model, the day it was received, and amounts that are amounts. What's
-// wrong comes back with the box it's about.
+// and model, the day it was received (or none, when it isn't known), and
+// amounts that are amounts. What's wrong comes back with the box it's
+// about.
 export function checkUnit(input: UnitInput): { unit: UnitFields } | UnitProblem {
   const vin = cleanVin(input.vin);
   if ("error" in vin) return { error: vin.error, field: "vin" };
@@ -645,8 +648,9 @@ export function checkUnit(input: UnitInput): { unit: UnitFields } | UnitProblem 
   const engineNumber = line(input.engineNumber).toUpperCase().replace(/\s+/g, "");
   if (engineNumber.length > UNIT_LIMITS.engineNumber) return { error: "That engine number is too long.", field: "engineNumber" };
 
-  const receivedOn = parseIsoDate(input.receivedOn);
-  if (!receivedOn) return { error: "Give the day it was received.", field: "receivedOn" };
+  const receivedText = line(input.receivedOn);
+  const receivedOn = receivedText ? parseIsoDate(receivedText) : null;
+  if (receivedText && !receivedOn) return { error: "That isn't a day it could have been received.", field: "receivedOn" };
   const soldText = line(input.soldOn);
   const soldOn = soldText ? parseIsoDate(soldText) : null;
   if (soldText && !soldOn) return { error: "That isn't a day it could have been sold.", field: "soldOn" };
@@ -695,7 +699,7 @@ export function unitValues(unit: UnitFields): UnitValues {
     modelNumber: unit.modelNumber ?? "",
     description: unit.description ?? "",
     engineNumber: unit.engineNumber ?? "",
-    receivedOn: unit.receivedOn,
+    receivedOn: unit.receivedOn ?? "",
     cost: moneyBox(unit.cost),
     listPrice: moneyBox(unit.listPrice),
     soldOn: unit.soldOn ?? "",
@@ -789,13 +793,18 @@ export function listedAs<T extends { vin: string; unitYear: number | null }>(uni
 // The NUSR's sale of a unit on the list: of its VIN, sold new; or, when one
 // of the two VINs is only the end of the other, a sale of the unit's model
 // year (by the whole VIN's character 10) no more than a year before it came
-// in, so an old sale whose serial ends the same isn't taken for it. The
+// in, so an old sale whose serial ends the same isn't taken for it. A unit
+// with no day it came in (a used one from the shop's sheet) is only ever
+// its whole VIN's: its sale new, years back, isn't taken for this one. The
 // latest, when there's more than one.
-export function nusrSaleOf(unit: { vin: string; unitYear: number | null; receivedOn: string }, sales: readonly (NusrSale & { vin: string })[]): NusrSale | null {
+export function nusrSaleOf(unit: { vin: string; unitYear: number | null; receivedOn: string | null }, sales: readonly (NusrSale & { vin: string })[]): NusrSale | null {
   const exact = sales.filter((sale) => sale.vin === unit.vin);
+  const { receivedOn } = unit;
   const found = exact.length
     ? exact
-    : sales.filter((sale) => sameVin(sale.vin, unit.vin) && fitsYear(sale.vin, unit.unitYear) && daysBetween(sale.soldOn, unit.receivedOn) <= 365);
+    : receivedOn === null
+      ? []
+      : sales.filter((sale) => sameVin(sale.vin, unit.vin) && fitsYear(sale.vin, unit.unitYear) && daysBetween(sale.soldOn, receivedOn) <= 365);
   if (found.length === 0) return null;
   const latest = found.reduce((best, sale) => (sale.soldOn > best.soldOn ? sale : best));
   return { id: latest.id, soldOn: latest.soldOn, customerName: latest.customerName, salesperson: latest.salesperson };
@@ -876,7 +885,7 @@ export function locInputOf(unit: UnitFields, { freeFloorEnds, section }: { freeF
     condition: "new",
     cost: unit.cost === null ? "" : (unit.cost / 100).toFixed(2),
     freeFloorEnds: freeFloorEnds ?? "",
-    receivedOn: unit.receivedOn,
+    receivedOn: unit.receivedOn ?? "",
     section,
     paidOffOn: "",
     soldOn: unit.soldOn ?? "",
@@ -889,13 +898,14 @@ export const daysBetween = (from: string, to: string) => Math.round((Date.parse(
 
 // Days a unit has been in stock: from the day it was received to the day it
 // sold, or to today; never below zero (a unit sold before it came in).
-export const daysInStock = (unit: { receivedOn: string; soldOn: string | null; nusrSale: NusrSale | null; loc?: Pick<LocLink, "soldOn"> | null }, today: string) =>
-  Math.max(0, daysBetween(unit.receivedOn, soldOf(unit)?.on ?? today));
+// Null when the day it was received isn't known.
+export const daysInStock = (unit: { receivedOn: string | null; soldOn: string | null; nusrSale: NusrSale | null; loc?: Pick<LocLink, "soldOn"> | null }, today: string) =>
+  unit.receivedOn === null ? null : Math.max(0, daysBetween(unit.receivedOn, soldOf(unit)?.on ?? today));
 
 type Listed = {
   unitYear: number | null;
   model: string;
-  receivedOn: string;
+  receivedOn: string | null;
   vin: string;
   cost: Cents | null;
   listPrice: Cents | null;
@@ -928,9 +938,9 @@ function locTally(units: readonly Listed[], today: string): LocTally {
 
 // The units, counted, their costs and list prices added up (and how many
 // have none yet), and how long they've been in stock on average and at
-// most.
+// most (of those whose Received day is known).
 export function unitTotals(units: readonly Listed[], today: string): UnitTotals {
-  const days = units.map((unit) => daysInStock(unit, today));
+  const days = units.map((unit) => daysInStock(unit, today)).filter((day): day is number => day !== null);
   return {
     units: units.length,
     cost: units.reduce((sum, unit) => sum + (unit.cost ?? 0), 0),
@@ -945,9 +955,13 @@ export function unitTotals(units: readonly Listed[], today: string): UnitTotals 
 
 export type UnitGroup<T> = { key: string; name: string; units: T[]; totals: UnitTotals };
 
+// The earliest received first; a unit whose Received day isn't known last.
+const byReceived = (a: string | null, b: string | null) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a.localeCompare(b));
+
 // The units by model, as the shop's sheet kept them (each model's units
 // together, with their count): the newest model year first, then by name;
-// each model's units the longest in stock first.
+// each model's units the longest in stock first, then any whose Received
+// day isn't known.
 export function groupUnits<T extends Listed>(units: readonly T[], today: string): UnitGroup<T>[] {
   const groups = new Map<string, T[]>();
   for (const unit of units) {
@@ -960,7 +974,7 @@ export function groupUnits<T extends Listed>(units: readonly T[], today: string)
     .map(([key, list]) => ({
       key,
       name: unitName(list[0]),
-      units: [...list].sort((a, b) => a.receivedOn.localeCompare(b.receivedOn) || a.vin.localeCompare(b.vin)),
+      units: [...list].sort((a, b) => byReceived(a.receivedOn, b.receivedOn) || a.vin.localeCompare(b.vin)),
       totals: unitTotals(list, today),
     }))
     .sort((a, b) => (b.units[0].unitYear ?? 0) - (a.units[0].unitYear ?? 0) || a.name.localeCompare(b.name, "en-US", { sensitivity: "base" }));

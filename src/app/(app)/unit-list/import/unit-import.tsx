@@ -502,7 +502,7 @@ function Preview({ units }: { units: UnitImportRow[] }) {
                   <span className="text-ink-muted">{isPartialVin(unit.vin) ? "…" : head}</span>
                   <span className="font-semibold text-ink">{tail}</span>
                 </td>
-                <td className="px-3 py-2 whitespace-nowrap text-ink">{formatDay(unit.receivedOn)}</td>
+                <td className="px-3 py-2 whitespace-nowrap text-ink">{unit.receivedOn === null ? <span className="text-ink-muted">—</span> : formatDay(unit.receivedOn)}</td>
                 <td className="px-3 py-2 text-right font-mono whitespace-nowrap text-ink">{unit.cost === null ? <span className="text-ink-muted">—</span> : formatMoney(unit.cost)}</td>
                 <td className="px-3 py-2 pr-5 text-right font-mono whitespace-nowrap text-ink sm:pr-6">
                   {unit.listPrice === null ? <span className="text-ink-muted">—</span> : formatMoney(unit.listPrice)}

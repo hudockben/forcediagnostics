@@ -1271,7 +1271,9 @@ export const stockUnits = pgTable(
     modelNumber: text("model_number"),
     description: text("description"),
     engineNumber: text("engine_number"),
-    receivedOn: date("received_on").notNull(),
+    // Null when it isn't known (a used unit on the shop's sheet with no
+    // Received date).
+    receivedOn: date("received_on"),
     costCents: integer("cost_cents"),
     listPriceCents: integer("list_price_cents"),
     // Marked sold on the list (a unit sold in the NUSR counts as sold

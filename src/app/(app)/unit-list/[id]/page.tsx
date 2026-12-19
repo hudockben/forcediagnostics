@@ -47,7 +47,11 @@ async function Unit({ params }: { params: PageProps<"/unit-list/[id]">["params"]
           <>
             <span className="font-mono tracking-wide text-ink">{unit.vin}</span>
             {" · "}
-            {sold ? `Sold ${formatDay(sold.on)}, ${plural(days, "day", "days")} after it was received` : `In stock ${plural(days, "day", "days")}`}
+            {sold
+              ? `Sold ${formatDay(sold.on)}${days === null ? "" : `, ${plural(days, "day", "days")} after it was received`}`
+              : days === null
+                ? "In stock, the day it was received not known"
+                : `In stock ${plural(days, "day", "days")}`}
             {". "}
             Added <LocalTime value={unit.createdAt.toISOString()} year />
             {unit.createdBy ? ` by ${unit.createdBy}` : ""}

@@ -26,7 +26,7 @@ import { blankSaleValues, type SaleValues } from "../src/lib/nusr-rules";
 import type { CurrentUser } from "../src/lib/session";
 import { MAX_UNIT_IMPORT_BATCH, findUnitHeader, planUnitImport, unitImportColumns, unitsInWords } from "../src/lib/unit-import-rules";
 import { addStockUnits, getStockUnit, importStockUnits, listStockUnits, lookUpUnits } from "../src/lib/unit-list";
-import { listedAs, nusrSaleOf, sameUnit, sameVin, vinTails } from "../src/lib/unit-list-rules";
+import { checkUnit, daysInStock, groupUnits, listedAs, nusrSaleOf, sameUnit, sameVin, unitTotals, unitValues, vinTails } from "../src/lib/unit-list-rules";
 import { vinCheckDigit } from "../src/lib/vin";
 
 // A whole VIN from its other 16 characters, "_" where the check digit goes.
@@ -117,8 +117,8 @@ describe("reading the shop's sheet", () => {
       [
         [3, "8000301", 2027, "2026-09-01", 3489300, 3739900, null],
         [8, "8000304", 2027, "2026-09-05", 3489300, null, null],
-        [10, "8000305", 2027, today, 3489300, null, null],
-        [11, "8000306", 2027, today, 3489300, null, null],
+        [10, "8000305", 2027, null, 3489300, null, null],
+        [11, "8000306", 2027, null, 3489300, null, null],
         [12, "8000307", 2027, "2026-12-25", 3489300, null, null],
         [13, "8000308", 2027, "2026-09-07", null, null, null],
         [15, whole("3NSGMK99_TF000456"), 2026, "2026-08-01", 2963900, 3199900, "2026-10-30"],
@@ -135,11 +135,63 @@ describe("reading the shop's sheet", () => {
     assert.match(said(7)[0], /0 in the unit count/);
     assert.match(said(8)[0], /2 in the unit count, but one VIN: imported once/);
     assert.deepEqual(said(9), ["VIN 8000301 is on row 3 too: imported once."]);
-    assert.match(said(10)[0], /No Received date .*: imported as received today/);
-    assert.match(said(11)[0], /Received “soon” isn't a date/);
+    assert.deepEqual(said(10), ["No Received date for “Rngr 1000 XP” (8000305): imported with none."]);
+    assert.deepEqual(said(11), ["Received “soon” isn't a date: “Rngr 1000 XP” (8000306) is imported with no Received date."]);
     assert.match(said(12)[0], /12\/25\/2026, after today: check it/);
     assert.deepEqual(said(13), ["Cost “call” for “Rngr 1000 XP” (8000308) isn't an amount: left out.", "List Price “-5” for “Rngr 1000 XP” (8000308) isn't an amount: left out."]);
     assert.deepEqual(said(14), ["No model for VIN 8000309: left out."]);
+  });
+});
+
+describe("a unit with no Received date (a used one on the sheet)", () => {
+  test("comes in with none, not today's, and isn't counted in the days in stock", () => {
+    const rows = [
+      ["Model", "VIN", "Received", "Cost", "List", "Online $"],
+      ["2026 Ranger 150 EFI - Zenith Blue", "332432", "9/21/26", "6542", "6999", "5900"],
+      ["2023 Ranger 150 EFI                     Vaglia", "002971", "", "3293.34", "", "3900"],
+    ];
+    const plan = planUnitImport(rows, 0, unitImportColumns(rows, 0), { today: "2026-12-19" });
+    assert.deepEqual(
+      plan.units.map(({ unit }) => [unit.vin, unit.unitYear, unit.model, unit.receivedOn, unit.cost]),
+      [
+        ["332432", 2026, "Ranger 150 EFI - Zenith Blue", "2026-09-21", 654200],
+        ["002971", 2023, "Ranger 150 EFI Vaglia", null, 329334],
+      ],
+    );
+    assert.deepEqual(plan.notes, [{ row: 3, message: "No Received date for “2023 Ranger 150 EFI Vaglia” (002971): imported with none." }]);
+
+    // The form takes it blank too (a unit corrected later), but not a day that isn't one.
+    const typed = { vin: "002971", unitYear: "2023", model: "Ranger 150 EFI", receivedOn: "" };
+    const checked = checkUnit(typed);
+    assert.ok("unit" in checked);
+    assert.equal(checked.unit.receivedOn, null);
+    assert.equal(unitValues(checked.unit).receivedOn, "");
+    assert.deepEqual(checkUnit({ ...typed, receivedOn: "soon" }), { error: "That isn't a day it could have been received.", field: "receivedOn" });
+
+    // No days in stock for it; the totals go by those whose day is known,
+    // and it's last of its model.
+    const listed = (vin: string, receivedOn: string | null) => ({ vin, unitYear: 2023, model: "Ranger 150 EFI", receivedOn, cost: 100000, listPrice: null, soldOn: null, nusrSale: null });
+    const today = "2026-12-19";
+    assert.equal(daysInStock(listed("002971", null), today), null);
+    assert.equal(daysInStock(listed("002972", "2026-12-09"), today), 10);
+    const units = [listed("002971", null), listed("002972", "2026-12-09"), listed("002973", "2026-11-19")];
+    const totals = unitTotals(units, today);
+    assert.deepEqual([totals.units, totals.cost, totals.averageDays, totals.oldestDays], [3, 300000, 20, 30]);
+    assert.deepEqual(unitTotals([listed("002971", null)], today).averageDays, null);
+    assert.deepEqual(
+      groupUnits(units, today)[0].units.map((unit) => unit.vin),
+      ["002973", "002972", "002971"],
+    );
+  });
+
+  test("is only ever its whole VIN's NUSR sale: not one, years back, whose end it has", () => {
+    const sale = (vin: string, soldOn: string) => ({ id: soldOn, vin, soldOn, customerName: "Someone", salesperson: null });
+    const USED = whole("4XARSY15_P8000777");
+    const unit = { vin: "8000777", unitYear: 2023, receivedOn: null };
+    assert.equal(nusrSaleOf(unit, [sale(USED, "2023-05-01")]), null);
+    assert.equal(nusrSaleOf(unit, [sale(USED, "2026-12-01")]), null);
+    assert.equal(nusrSaleOf(unit, [sale("8000777", "2026-12-01")])?.soldOn, "2026-12-01");
+    assert.equal(nusrSaleOf({ ...unit, vin: USED }, [sale(USED, "2026-12-01")])?.soldOn, "2026-12-01");
   });
 });
 
@@ -343,5 +395,34 @@ describe("on the server: importing the sheet, and its VINs' ends", () => {
     assert.deepEqual(await importStockUnits(manager, { importId: randomUUID(), fileName: "x", units: [] }), { error: "There were no units in that batch." });
     const many = Array.from({ length: MAX_UNIT_IMPORT_BATCH + 1 }, (_, i) => ({ row: i + 2, vin: `9${String(i).padStart(6, "0")}`, model: "A", receivedOn: TODAY }));
     assert.deepEqual(await importStockUnits(manager, { importId: randomUUID(), fileName: "x", units: many }), { error: "That batch is too big. Reload the page and try again." });
+  });
+
+  test("a used unit with no Received date: saved with none, listed last, filled in by an invoice", async () => {
+    // Another shop, which has the sheet's three units (the test before).
+    const USED = whole("4XARSY15_P8000777");
+    // Its sale new, years back, in the NUSR: not this sale.
+    await sell(other, { customerName: "Pat Vaglia", salesperson: "Lee", unitYear: "2023", unitModel: "Ranger 150 EFI", vin: USED, msrp: "4999", category: "Youth", soldOn: "2023-05-01" });
+    const imported = await importStockUnits(other, { importId: randomUUID(), fileName: "Price Sheet.xlsx", units: [{ row: 171, vin: "8000777", unitYear: "2023", model: "Ranger 150 EFI Vaglia", receivedOn: "", cost: "3293.34" }] });
+    assert.ok("outcomes" in imported, JSON.stringify(imported));
+    assert.deepEqual(imported.outcomes.map((outcome) => outcome.result), ["added"]);
+    const id = imported.outcomes[0].id!;
+    const unit = await getStockUnit(other, id);
+    assert.deepEqual(unit && [unit.vin, unit.receivedOn, unit.cost, unit.nusrSale], ["8000777", null, 329334, null]);
+
+    const list = await listStockUnits(other, { status: "stock", query: "" }, "2026-12-01");
+    assert.ok(!("error" in list));
+    assert.deepEqual(list.counts, { stock: 4, sold: 0 });
+    // The days in stock are the three whose day is known (8/12 the oldest).
+    assert.deepEqual([list.totals.units, list.totals.oldestDays], [4, 111]);
+    const search = await listStockUnits(other, { status: "stock", query: "Vaglia" }, "2026-12-01");
+    assert.ok(!("error" in search));
+    assert.deepEqual(search.groups.flatMap((group) => group.units.map((one) => [one.vin, one.receivedOn])), [["8000777", null]]);
+
+    // An invoice with its whole VIN gives it the day it didn't have.
+    const filled = await addStockUnits(other, { units: [{ key: "u", vin: USED, unitYear: "2023", model: "X", receivedOn: "2026-11-20" }] });
+    assert.ok("completed" in filled, JSON.stringify(filled));
+    assert.deepEqual(filled.completed.map((one) => one.id), [id]);
+    const after = await getStockUnit(other, id);
+    assert.deepEqual(after && [after.vin, after.receivedOn, after.model], [USED, "2026-11-20", "Ranger 150 EFI Vaglia"]);
   });
 });
