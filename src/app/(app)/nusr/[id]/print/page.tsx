@@ -28,8 +28,9 @@ export default function SalePrintPage(props: PageProps<"/nusr/[id]/print">) {
 // One sale on paper, or as a PDF from the print dialog: a letter page,
 // black on white, with the sale's sections down the left and what it
 // comes to on the right (saleSheet in src/lib/nusr-sale-sheet.ts). On
-// screen it shows as the page will print. Back is the sale, opened from
-// the log it was (its search, "?year=2025…").
+// screen it shows as the page will print. Back is where it was opened
+// from: the sale (Print or PDF on its page), or the log (a row's Print,
+// ?from=log), as it was (its search, "?year=2025…").
 async function SalePrintout({
   params,
   searchParams,
@@ -41,6 +42,7 @@ async function SalePrintout({
   const { id } = await params;
   const query = await searchParams;
   const back = logSearch(query.back, shopYear());
+  const fromLog = query.from === "log";
   const sale = await getSale(user.shop.id, id);
   if (!sale) notFound();
   const [stickers, tradeIns] = await Promise.all([stickersForSale(user.shop.id, sale.id), tradeInsForSale(user.shop.id, sale.id)]);
@@ -53,8 +55,12 @@ async function SalePrintout({
       {/* The page's size and margins, for this printout only. */}
       <style>{"@page { size: letter portrait; margin: 0.5in; }"}</style>
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
-        <Link href={`/nusr/${sale.id}${back ? `?back=${encodeURIComponent(back)}` : ""}`} className="text-sm text-glow/90 hover:text-glow hover:underline">
-          ‹ The sale
+        <Link
+          href={fromLog ? `/nusr${back}` : `/nusr/${sale.id}${back ? `?back=${encodeURIComponent(back)}` : ""}`}
+          className="text-sm text-glow/90 hover:text-glow hover:underline"
+          data-nusr-printout-back
+        >
+          {fromLog ? "‹ NUSR" : "‹ The sale"}
         </Link>
         <div className="flex flex-wrap items-center gap-3 text-sm text-ink-muted">
           <span>Pick “Save as PDF” as the printer for a PDF.</span>
