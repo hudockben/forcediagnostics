@@ -311,7 +311,7 @@ function UnitRow({ unit, showSold, today }: { unit: StockUnit; showSold: boolean
         )}
         <span className="font-semibold text-ink">{tail}</span>
       </td>
-      <td className={`${cellClass} whitespace-nowrap`}>{formatDay(unit.receivedOn)}</td>
+      <td className={`${cellClass} whitespace-nowrap`}>{unit.receivedOn === null ? <span className="text-ink-muted" title="The day it was received isn't known">—</span> : formatDay(unit.receivedOn)}</td>
       {showSold && (
         <td className={`${cellClass} whitespace-nowrap`}>
           {sold ? (
@@ -336,7 +336,7 @@ function UnitRow({ unit, showSold, today }: { unit: StockUnit; showSold: boolean
       <td className={`${cellClass} whitespace-nowrap`}>
         <LocCell unit={unit} today={today} />
       </td>
-      <td className={`${cellClass} text-right font-mono`}>{daysInStock(unit, today)}</td>
+      <td className={`${cellClass} text-right font-mono`}>{daysInStock(unit, today) ?? <span className="text-ink-muted">—</span>}</td>
       <td className={moneyClass}>{unit.cost === null ? <span className="text-ink-muted">—</span> : formatMoney(unit.cost)}</td>
       <td className={moneyClass}>{unit.listPrice === null ? <span className="font-sans text-xs text-trail">to fill in</span> : formatMoney(unit.listPrice)}</td>
       <td className="px-5 py-2.5 text-right font-mono sm:px-6">1</td>

@@ -107,7 +107,8 @@ export function UnitForm({ id, values, today }: { id?: string; values: UnitValue
                   : check.message}
           </p>
         </div>
-        <Field name="receivedOn" label="Received" values={values} state={state} type="date" required className="sm:col-span-3" />
+        {/* A unit added needs the day it came in; one on the list already (a used one from the shop's sheet) can be left without it. */}
+        <Field name="receivedOn" label="Received" values={values} state={state} type="date" required={!id} className="sm:col-span-3" hint={id ? "Blank when it isn't known." : undefined} />
         <Field name="cost" label="Cost" values={values} state={state} inputMode="decimal" className="sm:col-span-2 [&_input]:font-mono" hint="What it cost: the invoice's Unit Price." />
         <Field name="listPrice" label="List Price" values={values} state={state} inputMode="decimal" className="sm:col-span-2 [&_input]:font-mono" />
         <div className="sm:col-span-2">

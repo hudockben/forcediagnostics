@@ -1,0 +1,1 @@
+ALTER TABLE "stock_units" ALTER COLUMN "received_on" DROP NOT NULL;

@@ -692,7 +692,7 @@ function UnitRow({ row, looking, loc, onChange }: { row: Row; looking: boolean; 
           <input id={id("listPrice")} value={values.listPrice} inputMode="decimal" disabled={done} aria-invalid={wrong("listPrice") || undefined} onChange={(event) => set("listPrice", event.currentTarget.value)} className={`${boxClass} font-mono`} data-unit-list-list-price />
           {!done && listPrice && !values.listPrice.trim() && (
             <button type="button" onClick={() => set("listPrice", moneyBox(listPrice.cents))} className={`${linkButtonClass} mt-1 text-xs`}>
-              Use {formatMoney(listPrice.cents)}, the last one&apos;s ({formatDay(listPrice.receivedOn)})
+              Use {formatMoney(listPrice.cents)}, the last one&apos;s{listPrice.receivedOn ? ` (${formatDay(listPrice.receivedOn)})` : ""}
             </button>
           )}
         </div>
@@ -772,7 +772,7 @@ function UnitRow({ row, looking, loc, onChange }: { row: Row; looking: boolean; 
             <Link href={`/unit-list/${lookup.onList.id}`} className="text-glow hover:underline">
               {lookup.onList.name}
             </Link>{" "}
-            has this VIN on the list already, received {formatDay(lookup.onList.receivedOn)}
+            has this VIN on the list already{lookup.onList.receivedOn ? `, received ${formatDay(lookup.onList.receivedOn)}` : ""}
             {lookup.onList.soldOn ? ` and sold ${formatDay(lookup.onList.soldOn)}` : ""}.
           </p>
         )}

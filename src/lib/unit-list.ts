@@ -127,6 +127,10 @@ async function audit(tx: ShopTransaction, actor: CurrentUser, action: string, ta
 
 const isUniqueViolation = (error: unknown) => ((error instanceof DrizzleQueryError ? error.cause : error) as { code?: string } | undefined)?.code === "23505";
 
+// The latest received first; a unit whose Received day isn't known (a
+// used one from the shop's sheet) after them.
+const newestReceived = () => sql`${stockUnits.receivedOn} desc nulls last`;
+
 type SaleRow = NusrSale & { vin: string };
 
 const saleColumns = { id: unitSales.id, vin: unitSales.vin, soldOn: unitSales.soldOn, customerName: unitSales.customerName, salesperson: unitSales.salesperson };
@@ -135,7 +139,7 @@ const saleColumns = { id: unitSales.id, vin: unitSales.vin, soldOn: unitSales.so
 // a whole VIN whose last six a unit with only its end has (a unit from the
 // shop's sheet); and every sale the NUSR has with only a VIN's end. Each
 // is one look at the NUSR at most; nusrSaleOf says which is whose.
-async function nusrSalesFor(tx: ShopTransaction, units: readonly { vin: string; unitYear: number | null; receivedOn: string }[]): Promise<Map<string, NusrSale>> {
+async function nusrSalesFor(tx: ShopTransaction, units: readonly { vin: string; unitYear: number | null; receivedOn: string | null }[]): Promise<Map<string, NusrSale>> {
   const vins = [...new Set(units.map((unit) => unit.vin))];
   const ends = [...new Set(vins.filter((vin) => isPartialVin(vin) && vin.length >= MIN_VIN_TAIL).map((vin) => vin.slice(-MIN_VIN_TAIL)))];
   const found = new Map<string, SaleRow>();
@@ -173,7 +177,7 @@ async function listedFor(tx: ShopTransaction, vins: readonly string[]) {
   const exactOrEnds = [...new Set([...vins, ...whole.flatMap(vinTails)])];
   const ends = [...new Set(vins.filter((vin) => isPartialVin(vin) && vin.length >= MIN_VIN_TAIL).map((vin) => vin.slice(-MIN_VIN_TAIL)))];
   const columns = { id: stockUnits.id, vin: stockUnits.vin, unitYear: stockUnits.unitYear, model: stockUnits.model, receivedOn: stockUnits.receivedOn, soldOn: stockUnits.soldOn };
-  const rows = new Map<string, { id: string; vin: string; unitYear: number | null; model: string; receivedOn: string; soldOn: string | null }>();
+  const rows = new Map<string, { id: string; vin: string; unitYear: number | null; model: string; receivedOn: string | null; soldOn: string | null }>();
   for (let i = 0; i < exactOrEnds.length; i += 1000) {
     for (const row of await tx.select(columns).from(stockUnits).where(inArray(stockUnits.vin, exactOrEnds.slice(i, i + 1000)))) rows.set(row.id, row);
   }
@@ -229,7 +233,7 @@ export async function listStockUnits(actor: CurrentUser, filters: UnitFilters, t
       .from(stockUnits)
       .leftJoin(users, eq(users.id, stockUnits.createdByUserId))
       .where(unitSearch(filters.query))
-      .orderBy(desc(stockUnits.receivedOn), desc(stockUnits.createdAt))
+      .orderBy(newestReceived(), desc(stockUnits.createdAt))
       .limit(MAX_SCANNED);
     const sales = await nusrSalesFor(tx, rows);
     const locs = await locLinksFor(tx, rows);
@@ -261,7 +265,7 @@ export type UnitLookup = {
   key: string;
   // The unit on the list already: with its VIN, or (partial) with only
   // its end, from the shop's sheet, which adding it fills in.
-  onList: { id: string; name: string; vin: string; receivedOn: string; soldOn: string | null; partial: boolean } | null;
+  onList: { id: string; name: string; vin: string; receivedOn: string | null; soldOn: string | null; partial: boolean } | null;
   // The NUSR's sale of it (a unit presold before it came in, say).
   sold: NusrSale | null;
   // The model in the shop's own words, and where that's from: the last unit
@@ -270,7 +274,7 @@ export type UnitLookup = {
   // Polaris's model list, under System Admin > Manuals ("models").
   model: { name: string; from: "list" | "paint" | "nusr" | "models" } | null;
   // The list price the last unit with the same model number had.
-  listPrice: { cents: Cents; receivedOn: string; vin: string } | null;
+  listPrice: { cents: Cents; receivedOn: string | null; vin: string } | null;
   // On the LOC already (by its VIN, or the stock # it gives).
   loc: Pick<LocLink, "id" | "stockNumber" | "onLoc" | "soldOn"> | null;
 };
@@ -317,7 +321,7 @@ export async function lookUpUnits(actor: CurrentUser, input: unknown): Promise<{
           .select({ modelNumber: stockUnits.modelNumber, model: stockUnits.model, listPrice: stockUnits.listPriceCents, receivedOn: stockUnits.receivedOn, vin: stockUnits.vin })
           .from(stockUnits)
           .where(inArray(stockUnits.modelNumber, numbers))
-          .orderBy(desc(stockUnits.receivedOn), desc(stockUnits.createdAt))
+          .orderBy(newestReceived(), desc(stockUnits.createdAt))
       : [];
     // The same model in another paint: the model number's first eight (R27RSY99).
     const bases = [...new Set(numbers.map((number) => number.slice(0, 8)).filter((base) => base.length === 8))];
@@ -329,7 +333,7 @@ export async function lookUpUnits(actor: CurrentUser, input: unknown): Promise<{
             bases.map((base) => sql`${base}`),
             sql`, `,
           )})`)
-          .orderBy(desc(stockUnits.receivedOn), desc(stockUnits.createdAt))
+          .orderBy(newestReceived(), desc(stockUnits.createdAt))
       : [];
     const catalog = numbers.length
       ? await tx
@@ -461,8 +465,9 @@ function locWanted(fields: { loc?: unknown; freeFloorEnds?: unknown }): CheckedA
 
 // Adds units to the list: read from an invoice and checked on the page
 // (`fileName` the file dropped, each with its invoice's number and date), or
-// one typed in. A unit is added as in stock; one whose VIN is on the list
-// already isn't added again.
+// one typed in, each with the day it came in (only the shop's sheet, and a
+// correction, can leave that blank). A unit is added as in stock; one whose
+// VIN is on the list already isn't added again.
 export async function addStockUnits(actor: CurrentUser, input: unknown): Promise<AddResult> {
   if (!allows(actor, "sales.log")) return notAllowed;
   const { fileName, units } = (input ?? {}) as { fileName?: unknown; units?: unknown };
@@ -477,6 +482,10 @@ export async function addStockUnits(actor: CurrentUser, input: unknown): Promise
     const result = checkUnit({ ...fields, soldOn: null });
     if ("error" in result) {
       problems.push({ key, ...result });
+      continue;
+    }
+    if (result.unit.receivedOn === null) {
+      problems.push({ key, error: "Give the day it was received.", field: "receivedOn" });
       continue;
     }
     const twice = seen.get(result.unit.vin);
@@ -494,7 +503,8 @@ export async function addStockUnits(actor: CurrentUser, input: unknown): Promise
     // On the list already: with its VIN, or (from the shop's sheet) with only
     // its end, which a whole VIN fills in: the rest of what the invoice says
     // too, where the list has nothing (its model, received day and prices
-    // stay as the shop had them).
+    // stay as the shop had them; a received day it didn't have is the
+    // invoice's).
     const listed = await listedFor(tx, checked.map((one) => one.unit.vin));
     const already: { key: string; id: string; name: string }[] = [];
     const completed: { key: string; id: string; name: string }[] = [];
@@ -524,6 +534,7 @@ export async function addStockUnits(actor: CurrentUser, input: unknown): Promise
         modelNumber: before.modelNumber ?? one.unit.modelNumber,
         description: before.description ?? one.unit.description,
         engineNumber: before.engineNumber ?? one.unit.engineNumber,
+        receivedOn: before.receivedOn ?? one.unit.receivedOn,
         cost: before.cost ?? one.unit.cost,
         listPrice: before.listPrice ?? one.unit.listPrice,
       };
