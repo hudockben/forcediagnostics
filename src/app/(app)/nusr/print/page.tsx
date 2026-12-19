@@ -2,13 +2,14 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
 
+import { PrintButton } from "@/components/app/print-button";
 import { LoadingLine } from "@/components/app/ui";
 import { findSales, unitsByMonth } from "@/lib/nusr";
 import { filtersNarrowing, filtersSearch, filtersTitle, formatDay, parseSaleFilters, saleTotals, shopToday, shopYear } from "@/lib/nusr-rules";
 import { requireCapability } from "@/lib/session";
 import { stickersForSales } from "@/lib/sticker-log";
 
-import { PrintButton, WidePage } from "../forms";
+import { WidePage } from "../forms";
 import { SalesTable } from "../sales-table";
 import { SummaryTables } from "../summary-tables";
 

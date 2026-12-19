@@ -59,6 +59,7 @@ import {
   parseKindFilter,
   parseOnHandFilter,
   stickerLogCsv,
+  stickerLogPrintout,
   stockRange,
   type EntryKind,
   type StockLevel,
@@ -117,6 +118,42 @@ describe("the rules for a sticker or plate", () => {
         '90W14,"\'=HYPERLINK(""x"")",Class 1 plate,10/30/2026,\r\n' +
         '93Y67,"Austin, Matt",Class 2 plate,10/30/2026,\r\n',
     );
+  });
+
+  test("the printout: each number first, whose it is, what it is, the shop's day and who logged it; headed by what's filtered and how many of each", () => {
+    const rows = [
+      { stickerNumber: "T280377", customerName: "Henry, Michael", plateClass: null, createdAt: new Date("2026-10-30T03:00:00Z"), createdBy: "Sam" },
+      { stickerNumber: "90W14", customerName: "Dana Whitfield", plateClass: 1 as const, createdAt: new Date("2026-10-30T15:00:00Z"), createdBy: null },
+      { stickerNumber: "93Y67", customerName: "Austin, Matt", plateClass: 2 as const, createdAt: new Date("2026-10-30T15:00:00Z"), createdBy: "Morgan" },
+      { stickerNumber: "93Y68", customerName: "Austin, Matt", plateClass: 2 as const, createdAt: new Date("2026-11-02T15:00:00Z"), createdBy: "Morgan" },
+    ];
+    assert.deepEqual(stickerLogPrintout(rows, { query: "", kind: null, onHand: false }, "America/New_York"), {
+      title: "Sticker & Plate log · Handed out",
+      counts: "4 entries · 1 sticker · 1 Class 1 plate · 2 Class 2 plates",
+      headings: ["Sticker / Plate #", "Customer Name", "Type", "Logged", "Logged by"],
+      rows: [
+        // The day as the shop had it, as the CSV says it.
+        ["T280377", "Henry, Michael", "Sticker", "10/29/2026", "Sam"],
+        ["90W14", "Dana Whitfield", "Class 1 plate", "10/30/2026", ""],
+        ["93Y67", "Austin, Matt", "Class 2 plate", "10/30/2026", "Morgan"],
+        ["93Y68", "Austin, Matt", "Class 2 plate", "11/2/2026", "Morgan"],
+      ],
+    });
+    // One kind, searched: the count alone, as there's one kind.
+    const plates = stickerLogPrintout(rows.slice(2), { query: "austin", kind: "2", onHand: false }, "America/New_York");
+    assert.deepEqual([plates.title, plates.counts], ["Sticker & Plate log · Handed out · Class 2 plates · “austin”", "2 entries"]);
+    // On hand: no customer; the day it came into stock.
+    const stock = stickerLogPrintout(
+      [{ stickerNumber: "T280400", customerName: null, plateClass: null, createdAt: new Date("2026-12-01T15:00:00Z"), createdBy: "Morgan" }],
+      { query: "", kind: null, onHand: true },
+    );
+    assert.deepEqual(stock, {
+      title: "Sticker & Plate log · On hand",
+      counts: "1 entry · 1 sticker",
+      headings: ["Sticker / Plate #", "Type", "Added", "Added by"],
+      rows: [["T280400", "Sticker", "12/1/2026", "Morgan"]],
+    });
+    assert.equal(stickerLogPrintout([], { query: "zzz", kind: null, onHand: false }).counts, "None");
   });
 
   test("it's its own tab, for those who handle customers, signed in with a password", () => {

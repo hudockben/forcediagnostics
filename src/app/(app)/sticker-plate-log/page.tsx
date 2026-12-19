@@ -52,6 +52,19 @@ function pathFor(kind: EntryKind | null, onHand: boolean) {
   return search ? `${PATH}?${search}` : PATH;
 }
 
+const smallButtonClass =
+  "inline-flex min-h-11 items-center rounded-lg border border-glow/30 px-4 text-sm font-medium text-glow transition hover:border-glow/50 hover:bg-glow/10 focus-visible:ring-2 focus-visible:ring-glow/40 focus-visible:outline-none";
+
+// The printout of what the log finds: every entry, not just this page.
+function printHref(query: string, kind: EntryKind | null, onHand: boolean) {
+  const params = new URLSearchParams();
+  if (query) params.set("q", query);
+  if (kind) params.set("type", kind);
+  if (onHand) params.set("status", "on-hand");
+  const search = params.toString();
+  return `${PATH}/print${search ? `?${search}` : ""}`;
+}
+
 const pillClass = (current: boolean) =>
   `flex h-10 items-center rounded-full px-4 text-sm font-medium transition focus-visible:ring-2 focus-visible:ring-glow/40 focus-visible:outline-none ${
     current ? "bg-glow/15 text-glow" : "text-ink-muted hover:bg-white/5 hover:text-ink"
@@ -134,7 +147,14 @@ async function StickerLogScreen({ searchParams }: { searchParams: PageProps<"/st
               </Link>
             ))}
           </nav>
-          {log.total > 0 && <ExportLink query={query} kind={kind} onHand={onHand} />}
+          {log.total > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <ExportLink query={query} kind={kind} onHand={onHand} />
+              <Link href={printHref(query, kind, onHand)} className={smallButtonClass} data-sticker-print>
+                Print or PDF
+              </Link>
+            </div>
+          )}
         </div>
         <nav aria-label="Stickers or plates" className="mt-3 flex flex-wrap gap-2 border-t border-white/10 pt-3">
           {[null, ...ENTRY_KINDS].map((option) => (

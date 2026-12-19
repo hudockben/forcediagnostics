@@ -125,20 +125,6 @@ export function SavedNotice() {
   );
 }
 
-// Opens the browser's print dialog, where Save as PDF is one of the printers.
-export function PrintButton() {
-  return (
-    <button
-      type="button"
-      onClick={() => window.print()}
-      className="inline-flex min-h-11 items-center rounded-lg bg-trail px-5 text-sm font-semibold text-charcoal-900 transition hover:bg-trail-bright focus-visible:ring-2 focus-visible:ring-trail/60 focus-visible:outline-none print:hidden"
-      data-nusr-print-button
-    >
-      Print or save as PDF
-    </button>
-  );
-}
-
 const noSubscription = () => () => {};
 
 // Download Excel, for the log as filtered (its search, "?year=2025…"), with

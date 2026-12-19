@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { Suspense } from "react";
 
 import { LocalTime } from "@/components/app/local-time";
+import { PrintButton } from "@/components/app/print-button";
 import { LoadingLine } from "@/components/app/ui";
 import { tradeInsForSale } from "@/lib/loc";
 import { locUnitLabel } from "@/lib/loc-rules";
@@ -12,8 +13,6 @@ import { formatDay, logSearch, shopToday, shopYear } from "@/lib/nusr-rules";
 import { saleSheet } from "@/lib/nusr-sale-sheet";
 import { requireCapability } from "@/lib/session";
 import { stickersForSale } from "@/lib/sticker-log";
-
-import { PrintButton } from "../../forms";
 
 export const metadata: Metadata = { title: "Sale printout" };
 

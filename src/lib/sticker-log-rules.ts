@@ -102,24 +102,61 @@ export type StickerLogRow = {
   createdBy: string | null;
 };
 
+// The shop's own time zone, for the day an entry was logged.
+const SHOP_TIME_ZONE = "America/New_York";
+
+// The day an entry was logged, as the shop writes it ("12/19/2026"), in a
+// time zone: for the CSV and the printout alike.
+export const loggedDay = (timeZone = SHOP_TIME_ZONE) => {
+  const day = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric" });
+  return (date: Date) => day.format(date);
+};
+
 // The log as CSV, for a spreadsheet or a report: one row per sticker or
 // plate, the date as the shop writes it. It starts with a byte order mark
 // so Excel reads it as UTF-8, and comes back in through the import.
-export function stickerLogCsv(rows: StickerLogRow[], timeZone = "America/New_York"): string {
+export function stickerLogCsv(rows: StickerLogRow[], timeZone = SHOP_TIME_ZONE): string {
   // A cell starting with = + - or @ is a formula to Excel: an apostrophe in
   // front keeps it text.
   const field = (value: string) => {
     const text = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
     return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
   };
-  const day = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric" });
+  const day = loggedDay(timeZone);
   const lines = [
     "Sticker / Plate #,Customer Name,Type,Logged,Logged by",
-    ...rows.map((row) =>
-      [row.stickerNumber, row.customerName ?? "", entryLabel(row.plateClass), day.format(row.createdAt), row.createdBy ?? ""].map(field).join(","),
-    ),
+    ...rows.map((row) => [row.stickerNumber, row.customerName ?? "", entryLabel(row.plateClass), day(row.createdAt), row.createdBy ?? ""].map(field).join(",")),
   ];
   return `﻿${lines.join("\r\n")}\r\n`;
+}
+
+// The log on paper (Print or PDF on the log, /sticker-plate-log/print):
+// what its search and filters find, the oldest first as the CSV has them,
+// each sticker or plate a row with its number first, then whose it is,
+// what it is, the day it was logged and by whom. On hand, there's no
+// customer, and the day is when it came into stock. Headed by what's
+// filtered and how many of each kind it lists.
+export type StickerLogFilters = { query: string; kind: EntryKind | null; onHand: boolean };
+export type StickerLogPrintout = { title: string; counts: string; headings: string[]; rows: string[][] };
+
+export function stickerLogPrintout(rows: readonly StickerLogRow[], filters: StickerLogFilters, timeZone = SHOP_TIME_ZONE): StickerLogPrintout {
+  const day = loggedDay(timeZone);
+  const each = ENTRY_KINDS.flatMap((kind) => {
+    const count = rows.filter((row) => kindOf(row.plateClass) === kind).length;
+    return count ? [stockWords(kind, count)] : [];
+  });
+  return {
+    title: ["Sticker & Plate log", filters.onHand ? "On hand" : "Handed out", filters.kind && ENTRY_KIND_PLURALS[filters.kind], filters.query && `“${filters.query}”`]
+      .filter(Boolean)
+      .join(" · "),
+    counts: rows.length === 0 ? "None" : [`${rows.length.toLocaleString("en-US")} ${rows.length === 1 ? "entry" : "entries"}`, ...(filters.kind ? [] : each)].join(" · "),
+    headings: filters.onHand ? ["Sticker / Plate #", "Type", "Added", "Added by"] : ["Sticker / Plate #", "Customer Name", "Type", "Logged", "Logged by"],
+    rows: rows.map((row) =>
+      filters.onHand
+        ? [row.stickerNumber, entryLabel(row.plateClass), day(row.createdAt), row.createdBy ?? ""]
+        : [row.stickerNumber, row.customerName ?? "", entryLabel(row.plateClass), day(row.createdAt), row.createdBy ?? ""],
+    ),
+  };
 }
 
 // --- Stock on hand ------------------------------------------------------------
