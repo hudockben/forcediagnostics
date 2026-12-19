@@ -208,8 +208,10 @@ const columnOf = (key: string) => {
 
 const plural = (count: number, one: string, many: string) => `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;
 
-// On screen each sale's date opens it (back, the log as it was: its
-// search, "?year=2025…"); printed, it's all plain text in black on white.
+// On screen each sale's date opens it, with Print under it for its
+// printout (back, either way, the log as it was: its search,
+// "?year=2025…"), always in view however far the row scrolls; printed,
+// it's all plain text in black on white.
 export function SalesTable({
   sales,
   totals,
@@ -319,13 +321,23 @@ function SalesTableOf({
             {shown.map((column) => (
               <td key={column.key} className={`${cellClass} ${fit(column)} ${column.numeric ? "text-right tabular-nums" : ""} ${screen && column.key !== "soldOn" ? "text-ink" : ""}`}>
                 {screen && column.key === "soldOn" ? (
-                  <Link
-                    href={`/nusr/${sale.id}${back ? `?back=${encodeURIComponent(back)}` : ""}`}
-                    className="font-medium text-glow hover:underline focus-visible:ring-2 focus-visible:ring-glow/40 focus-visible:outline-none"
-                    aria-label={`${formatDay(sale.soldOn)}: ${unitLabel(sale)} to ${sale.customerName}`}
-                  >
-                    {column.cell(sale, extras)}
-                  </Link>
+                  <>
+                    <Link
+                      href={`/nusr/${sale.id}${back ? `?back=${encodeURIComponent(back)}` : ""}`}
+                      className="block font-medium text-glow hover:underline focus-visible:ring-2 focus-visible:ring-glow/40 focus-visible:outline-none"
+                      aria-label={`${formatDay(sale.soldOn)}: ${unitLabel(sale)} to ${sale.customerName}`}
+                    >
+                      {column.cell(sale, extras)}
+                    </Link>
+                    <Link
+                      href={`/nusr/${sale.id}/print?${new URLSearchParams({ from: "log", ...(back ? { back } : {}) })}`}
+                      className="mt-1.5 inline-flex min-h-7 items-center rounded-md border border-glow/30 px-2 text-xs font-medium text-glow/90 transition hover:border-glow/50 hover:bg-glow/10 hover:text-glow focus-visible:ring-2 focus-visible:ring-glow/40 focus-visible:outline-none"
+                      aria-label={`Print ${unitLabel(sale)} to ${sale.customerName}, sold ${formatDay(sale.soldOn)}`}
+                      data-nusr-row-print
+                    >
+                      Print
+                    </Link>
+                  </>
                 ) : (
                   column.cell(sale, extras)
                 )}
