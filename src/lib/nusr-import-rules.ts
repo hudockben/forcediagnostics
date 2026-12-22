@@ -37,7 +37,7 @@ import {
   type SaleFields,
   type UnitType,
 } from "@/lib/nusr-rules";
-import { NUSR_STICKER_HEADINGS } from "@/lib/sticker-log-rules";
+import { EARLIER_NUSR_STICKER_HEADINGS, NUSR_STICKER_HEADINGS } from "@/lib/sticker-log-rules";
 import { checkVin } from "@/lib/vin";
 
 // What a sale's form sends: every field as text, as checkSale reads it.
@@ -104,9 +104,15 @@ type Column = keyof typeof HEADINGS;
 
 // Not read: the sheet's other formulas, worked out again by the NUSR tab,
 // and the stickers and plates its Download Excel lists after its own
-// columns, which are kept on the Sticker & Plate log (it has its own
-// import).
-const LEFT_OUT = new Set(["unitprofitpct", "accprofit", "accprofitpct", "profitpct", ...Object.values(NUSR_STICKER_HEADINGS).map(nusrHeading)]);
+// columns (as it lists them now, and as it did), which are kept on the
+// Sticker & Plate log (it has its own import).
+const LEFT_OUT = new Set([
+  "unitprofitpct",
+  "accprofit",
+  "accprofitpct",
+  "profitpct",
+  ...[...Object.values(NUSR_STICKER_HEADINGS), ...EARLIER_NUSR_STICKER_HEADINGS].map(nusrHeading),
+]);
 
 const COLUMN_OF = new Map<string, Column>();
 for (const [column, headings] of Object.entries(HEADINGS) as [Column, string[]][]) {

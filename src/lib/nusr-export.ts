@@ -29,7 +29,7 @@ import {
 } from "@/lib/nusr-rules";
 import { cutText } from "@/lib/manual-rules";
 import { REBATE_COLUMNS, REBATE_COLUMN_HEADINGS, type RebateCells, type RebateColumn } from "@/lib/rebate-rules";
-import { NUSR_STICKER_HEADINGS, entryLabel, type StickerEntryFields } from "@/lib/sticker-log-rules";
+import { NUSR_STICKER_HEADINGS, plateClassLabel, type StickerEntryFields } from "@/lib/sticker-log-rules";
 import type { Cell, CellStyle, CellValue, Column, Sheet } from "@/lib/xlsx-write";
 
 // The shop's own time zone, for when the download was made.
@@ -139,12 +139,14 @@ const APP_COLUMNS: SheetColumn[] = [
   { heading: SALE_LABELS.bonusAdjustment, width: 17, style: "money" },
 ];
 
-// A sale's stickers and plates, from the Sticker & Plate log: AR and AS on
-// NUSR's download, the numbers in one and what each is in the other, in
-// the same order. Not on the Rebates tab's.
+// A sale's stickers and plates, from the Sticker & Plate log, as the sale
+// form has them: AR to AT on NUSR's download, the stickers' numbers, the
+// plates', and each plate's class in the plates' order. Not on the Rebates
+// tab's.
 const STICKER_COLUMNS: SheetColumn[] = [
-  { heading: NUSR_STICKER_HEADINGS.numbers, width: 17 },
-  { heading: NUSR_STICKER_HEADINGS.kinds, width: 19 },
+  { heading: NUSR_STICKER_HEADINGS.stickers, width: 14 },
+  { heading: NUSR_STICKER_HEADINGS.plates, width: 14 },
+  { heading: NUSR_STICKER_HEADINGS.plateClasses, width: 12 },
 ];
 
 // The rebates the shop keeps in AO to AQ after a blank AN, as its own NUSR
@@ -184,10 +186,22 @@ function layout(withRebates: boolean, withStickers: boolean): Layout {
   };
 }
 
-// NUSR's own download: A to AS, the stickers in AR and AS.
+// NUSR's own download: A to AT, the stickers and plates in AR to AT.
 const PLAIN = layout(false, true);
 // The Rebates tab's: A to AU, the rebates in AO to AQ.
 const WITH_REBATES = layout(true, false);
+
+// The sticker and plate columns' cells for a sale: its stickers' numbers,
+// its plates', and each plate's class; blank where it has none.
+function stickerCells(stickers: readonly StickerEntryFields[]): Cell[] {
+  const listed = (words: string[]) => (words.length ? words.join(", ") : null);
+  const plates = stickers.flatMap(({ stickerNumber, plateClass }) => (plateClass === null ? [] : [{ stickerNumber, plateClass }]));
+  return [
+    listed(stickers.flatMap(({ stickerNumber, plateClass }) => (plateClass === null ? [stickerNumber] : []))),
+    listed(plates.map(({ stickerNumber }) => stickerNumber)),
+    listed(plates.map(({ plateClass }) => plateClassLabel(plateClass))),
+  ];
+}
 
 // A sale's row, r being its row number: what was typed, and each figure as
 // the spreadsheet's formula over the row's own cells, with the value
@@ -197,9 +211,9 @@ const WITH_REBATES = layout(true, false);
 // dollars can come out a hair under (502.999999999997 for 503), and a bonus
 // on it that's an exact half cent would then round the other way. With the
 // rebate columns, the sale's rebates go in them; with the stickers', its
-// stickers and plates, one after another ("12345, 67890").
+// stickers' numbers, its plates' and their classes, one after another
+// ("12345, 67890" for two).
 function saleRow(sale: FiguredSale, r: number, at: Layout, rebates: RebateCells | null, stickers: readonly StickerEntryFields[]): Cell[] {
-  const listed = (words: string[]) => (words.length ? words.join(", ") : null);
   const f = sale.figures;
   const figure = (formula: string, value: CellValue): Cell => ({ formula, value });
   return [
@@ -249,9 +263,7 @@ function saleRow(sale: FiguredSale, r: number, at: Layout, rebates: RebateCells 
     sale.holdbackRateBp / 10_000,
     sale.bonusRateBp / 10_000,
     dollars(sale.bonusAdjustment),
-    ...(at.stickers
-      ? [listed(stickers.map(({ stickerNumber }) => stickerNumber)), listed(stickers.map(({ plateClass }) => entryLabel(plateClass)))]
-      : []),
+    ...(at.stickers ? stickerCells(stickers) : []),
   ];
 }
 

@@ -139,6 +139,8 @@ const STICKERS = new Map<FiguredSale, StickerEntryFields[]>([
     [
       { stickerNumber: "90W14", plateClass: 1 },
       { stickerNumber: "S-33017", plateClass: null },
+      // A second plate, logged with a correction.
+      { stickerNumber: "93Y67", plateClass: 2 },
     ],
   ],
   [trailer, [{ stickerNumber: "T2-0442", plateClass: 2 }]],
@@ -218,13 +220,14 @@ describe("the NUSR sheet", () => {
       "Holdback %",
       "Bonus %",
       "Bonus adjustment",
-      "Sticker / Plate #",
-      "Sticker / Plate Type",
+      "Sticker #",
+      "Plate #",
+      "Plate Class",
     ]);
     // Coloured as the spreadsheet's: grey over what's typed, green over the
     // profits, yellow over the holdback, total profit and bonuses.
     const styleOf = (ref: string) => (cellAt(NUSR, ref) as { style?: string }).style;
-    assert.deepEqual(["B1", "L1", "Q1", "R1", "V1", "W1", "AA1", "AF1", "AG1", "AQ1", "AR1", "AS1"].map(styleOf), [
+    assert.deepEqual(["B1", "L1", "Q1", "R1", "V1", "W1", "AA1", "AF1", "AG1", "AQ1", "AR1", "AS1", "AT1"].map(styleOf), [
       "header",
       "header",
       "headerGreen",
@@ -233,6 +236,7 @@ describe("the NUSR sheet", () => {
       "headerGreen",
       "headerYellow",
       "headerYellow",
+      "header",
       "header",
       "header",
       "header",
@@ -240,31 +244,37 @@ describe("the NUSR sheet", () => {
     ]);
   });
 
-  test("each sale's stickers and plates in AR and AS, the numbers in one and what each is in the other, blank for none", () => {
-    // Oldest first: the trade (none), the trailer, the Ranger (two), then
+  test("each sale's stickers and plates in AR to AT, as the sale form has them: the sticker, the plate and its class, blank for none", () => {
+    const cells = (sheet: typeof NUSR, r: number) => ["AR", "AS", "AT"].map((column) => valueAt(sheet, `${column}${r}`));
+    // Oldest first: the trade (none), the trailer (a plate), the Ranger (a
+    // sticker and two plates, each plate's class in the plates' order), then
     // the bare sale (none).
     assert.deepEqual(
-      [2, 3, 4, 5].map((r) => [valueAt(NUSR, `AR${r}`), valueAt(NUSR, `AS${r}`)]),
+      [2, 3, 4, 5].map((r) => cells(NUSR, r)),
       [
-        [null, null],
-        ["T2-0442", "Class 2 plate"],
-        ["90W14, S-33017", "Class 1 plate, Sticker"],
-        [null, null],
+        [null, null, null],
+        [null, "T2-0442", "Class 2"],
+        ["S-33017", "90W14, 93Y67", "Class 1, Class 2"],
+        [null, null, null],
       ],
     );
     // Text, so a number keeps its zeros; nothing to add up, so the TOTAL
     // row only draws its line under them.
-    assert.equal(cellAt(NUSR, "AR4"), "90W14, S-33017");
-    assert.deepEqual([cellAt(NUSR, "AR7"), cellAt(NUSR, "AS7")], [
-      { value: null, style: "total" },
-      { value: null, style: "total" },
-    ]);
-    assert.deepEqual([cellAt(NUSR, "AR8"), cellAt(NUSR, "AS8")], [undefined, undefined]);
+    assert.equal(cellAt(NUSR, "AS4"), "90W14, 93Y67");
+    assert.deepEqual(
+      ["AR7", "AS7", "AT7"].map((ref) => cellAt(NUSR, ref)),
+      [
+        { value: null, style: "total" },
+        { value: null, style: "total" },
+        { value: null, style: "total" },
+      ],
+    );
+    assert.deepEqual(["AR8", "AS8", "AT8"].map((ref) => cellAt(NUSR, ref)), [undefined, undefined, undefined]);
     // Without them, the columns are there, blank.
     const [none] = nusrWorkbook(SALES, { title: "2026", comparison: COMPARISON, generatedAt: GENERATED });
     assert.deepEqual(
-      [1, 2, 3, 4, 5].map((r) => [valueAt(none, `AR${r}`), valueAt(none, `AS${r}`)]),
-      [["Sticker / Plate #", "Sticker / Plate Type"], [null, null], [null, null], [null, null], [null, null]],
+      [1, 2, 3, 4, 5].map((r) => cells(none, r)),
+      [["Sticker #", "Plate #", "Plate Class"], [null, null, null], [null, null, null], [null, null, null], [null, null, null]],
     );
   });
 
@@ -394,15 +404,15 @@ describe("the NUSR sheet", () => {
     assert.equal(valueAt(empty, "L3"), 0);
     assert.equal(valueAt(empty, "B3"), 0);
     assert.deepEqual([valueAt(empty, "R3"), valueAt(empty, "L4")], ["", ""]);
-    assert.equal(empty.autoFilter, "B1:AS1");
+    assert.equal(empty.autoFilter, "B1:AT1");
   });
 
   test("frozen at the customer, a filter on the headings, landscape one page wide with the headings on every page", () => {
     assert.equal(NUSR.name, "NUSR");
     assert.deepEqual(NUSR.freeze, { rows: 1, columns: 4 });
-    assert.equal(NUSR.autoFilter, "B1:AS5");
+    assert.equal(NUSR.autoFilter, "B1:AT5");
     assert.deepEqual([NUSR.landscape, NUSR.fitToWidth, NUSR.printTitles, NUSR.printGridlines, NUSR.footer], [true, true, 1, true, "NUSR 2026"]);
-    assert.equal(NUSR.columns!.length, 45);
+    assert.equal(NUSR.columns!.length, 46);
   });
 });
 

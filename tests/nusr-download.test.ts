@@ -186,11 +186,12 @@ describe("the download", () => {
     assert.deepEqual([ranger[35], ranger[39], ranger[40], ranger[41], ranger[42]], ["2026-03-20", "New whole good", "0.04", "0.1", "-50"]);
     // Its plate from the Sticker & Plate log, after the app's columns; the
     // others had none.
-    assert.deepEqual(nusr[0].slice(43), ["Sticker / Plate #", "Sticker / Plate Type"]);
-    assert.deepEqual(ranger.slice(43), ["C1-7001", "Class 1 plate"]);
-    assert.deepEqual([nusr[1], nusr[3]].map((row) => [row[43] ?? "", row[44] ?? ""]), [
-      ["", ""],
-      ["", ""],
+    const stickerCells = (row: string[]) => [43, 44, 45].map((i) => row[i] ?? "");
+    assert.deepEqual(stickerCells(nusr[0]), ["Sticker #", "Plate #", "Plate Class"]);
+    assert.deepEqual(stickerCells(ranger), ["", "C1-7001", "Class 1"]);
+    assert.deepEqual([nusr[1], nusr[3]].map(stickerCells), [
+      ["", "", ""],
+      ["", "", ""],
     ]);
     // A blank row, then the totals of the three.
     assert.deepEqual(nusr[4], []);
