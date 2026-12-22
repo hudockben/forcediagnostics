@@ -693,13 +693,13 @@ describe("the workbook", () => {
     );
   });
 
-  test("NUSR's own download keeps the app's columns in AN to AQ, then the stickers and plates in AR and AS", () => {
+  test("NUSR's own download keeps the app's columns in AN to AQ, then the stickers and plates in AR to AT", () => {
     const [sheet] = nusrWorkbook(SALES, { title: "2026", comparison: monthlyComparison([]), generatedAt: new Date("2026-11-06T20:00:00Z") });
     assert.deepEqual(
-      ["AN1", "AO1", "AP1", "AQ1", "AR1", "AS1"].map((address) => valueOf(at(sheet, address))),
-      ["Type", "Holdback %", "Bonus %", "Bonus adjustment", "Sticker / Plate #", "Sticker / Plate Type"],
+      ["AN1", "AO1", "AP1", "AQ1", "AR1", "AS1", "AT1"].map((address) => valueOf(at(sheet, address))),
+      ["Type", "Holdback %", "Bonus %", "Bonus adjustment", "Sticker #", "Plate #", "Plate Class"],
     );
-    assert.equal(rowsOf(sheet)[0].length, 45);
+    assert.equal(rowsOf(sheet)[0].length, 46);
     assert.equal(formulaOf(at(sheet, "AA2")), "IF(ISNUMBER(K2),ROUND(K2*AO2,2),0)");
   });
 

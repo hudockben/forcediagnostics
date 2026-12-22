@@ -18,7 +18,7 @@ import {
   type FiguredSale,
   type MoneyField,
 } from "@/lib/nusr-rules";
-import { NUSR_STICKER_HEADINGS, entryLabel, type StickerEntryFields } from "@/lib/sticker-log-rules";
+import { entryLabel, type StickerEntryFields } from "@/lib/sticker-log-rules";
 
 // A line of a section: what it is and what was typed ("" for a blank),
 // with a word under it (what a sticker is, say).
@@ -39,6 +39,9 @@ export type SaleSheet = {
   toDo: string[];
 };
 
+// Each sticker or plate logged with the sale, on a line of its own.
+const STICKER_LINE = "Sticker / Plate #";
+
 const line = (label: string, value: string | number | null, extra: Omit<SheetLine, "label" | "value"> = {}): SheetLine => ({
   label,
   value: value === null ? "" : String(value),
@@ -52,8 +55,8 @@ export function saleSheet(sale: FiguredSale, extras: { stickers: readonly Sticke
   // Each sticker or plate a line, its number over what it is; a blank line
   // for none.
   const stickers = extras.stickers.length
-    ? extras.stickers.map((sticker) => line(NUSR_STICKER_HEADINGS.numbers, sticker.stickerNumber, { note: entryLabel(sticker.plateClass), mono: true }))
-    : [line(NUSR_STICKER_HEADINGS.numbers, "")];
+    ? extras.stickers.map((sticker) => line(STICKER_LINE, sticker.stickerNumber, { note: entryLabel(sticker.plateClass), mono: true }))
+    : [line(STICKER_LINE, "")];
   const sections: SheetSection[] = [
     {
       title: "The sale",

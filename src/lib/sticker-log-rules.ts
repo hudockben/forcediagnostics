@@ -67,10 +67,17 @@ export const SALE_STICKER_LABELS = { stickerNumber: "Sticker #", plateNumber: "P
 export type SaleStickerKey = keyof typeof SALE_STICKER_LABELS;
 export const SALE_STICKER_KEYS = Object.keys(SALE_STICKER_LABELS) as SaleStickerKey[];
 
-// The NUSR's Download Excel has a sale's stickers and plates in two columns
-// of their own, after the app's (src/lib/nusr-export.ts); its import leaves
-// them be (src/lib/nusr-import-rules.ts), as they're kept on this log.
-export const NUSR_STICKER_HEADINGS = { numbers: "Sticker / Plate #", kinds: "Sticker / Plate Type" } as const;
+// The NUSR's Download Excel has a sale's stickers and plates in columns of
+// their own, after the app's, as the sale form has them: the stickers'
+// numbers, the plates', and each plate's class, in the plates' order
+// (src/lib/nusr-export.ts). Its import leaves them be
+// (src/lib/nusr-import-rules.ts), as they're kept on this log, and the two
+// a download had before (the numbers, and what each was) too.
+export const NUSR_STICKER_HEADINGS = { stickers: "Sticker #", plates: "Plate #", plateClasses: "Plate Class" } as const;
+export const EARLIER_NUSR_STICKER_HEADINGS = ["Sticker / Plate #", "Sticker / Plate Type"] as const;
+// A plate's class as the download writes it, and the sale form's Class
+// pick reads: "Class 1".
+export const plateClassLabel = (plateClass: PlateClass) => `Class ${plateClass}`;
 
 export const PICK_PLATE_CLASS = "Pick the plate's class: Class 1 or Class 2.";
 // A sticker or plate is logged for a customer on file.

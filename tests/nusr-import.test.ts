@@ -1012,8 +1012,8 @@ describe("the NUSR tab's own Download Excel", () => {
       // Rates of 100%, which Excel keeps as 1.
       { ...blank, soldOn: "2026-03-11", customerName: "Pat Rowan", unitModel: "Spmn 570", category: "ATV", msrp: 100000, salesPrice: 95000, dealerCost: 90000, holdbackRateBp: 10000, bonusRateBp: 10000 },
     ];
-    // Pat's plate and sticker go in AR and AS; they're kept on the Sticker &
-    // Plate log, so the import leaves them be, not in the notes.
+    // Pat's sticker, plate and its class go in AR to AT; they're kept on the
+    // Sticker & Plate log, so the import leaves them be, not in the notes.
     const stickersOf = (sale: SaleFields) =>
       sale.customerName === "Pat Rowan"
         ? [
@@ -1034,6 +1034,22 @@ describe("the NUSR tab's own Download Excel", () => {
       assert.ok(planned, original.customerName);
       assert.deepEqual(checkSale(planned.fields), { sale: original }, original.customerName);
     }
+    // So does a workbook downloaded before the plates had columns of their
+    // own: the numbers and what each was, in AR and AS.
+    const [sheet, ...rest] = nusrWorkbook(sales.map(withFigures), { title: "2026", comparison: monthlyComparison([]), generatedAt: new Date("2026-03-20T12:00:00Z"), stickersOf });
+    const earlier = {
+      ...sheet,
+      rows: sheet.rows.map((row, r) => (r === 0 ? [...row.slice(0, 43), "Sticker / Plate #", "Sticker / Plate Type"] : row.slice(0, 45))),
+    };
+    const readEarlier = await readSpreadsheet("NUSR 2026.xlsx", writeXlsx([earlier, ...rest]));
+    assert.ok("sheets" in readEarlier, JSON.stringify(readEarlier));
+    assert.equal(readEarlier.sheets[0].rows[0][43], "Sticker / Plate #");
+    const earlierPlan = planNusrImport(readNusrWorkbook(readEarlier.sheets, { today: "2026-03-20" }), [0]);
+    assert.deepEqual([earlierPlan.notes, earlierPlan.sales.length], [[], sales.length]);
+    assert.deepEqual(
+      earlierPlan.sales.map((entry) => entry.fields),
+      plan.sales.map((entry) => entry.fields),
+    );
     // A blank category is filled in from the model, as the sale form does.
     const read2 = await readSpreadsheet("NUSR 2026.xlsx", writeXlsx(nusrWorkbook([withFigures({ ...sales[1], category: null })], { title: "2026", comparison: monthlyComparison([]), generatedAt: new Date("2026-03-20T12:00:00Z") })));
     assert.ok("sheets" in read2);
