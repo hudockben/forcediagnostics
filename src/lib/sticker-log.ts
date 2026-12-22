@@ -297,12 +297,20 @@ export type StickerToLog = StickerEntryFields & { onHandId: string | null };
 // Whether a sticker or plate can be logged to a customer, asked before
 // anything's saved: not when its number is someone's already, or on hand
 // as something else.
-export async function stickerToLog(tx: ShopTransaction, entry: StickerEntryFields): Promise<StickerToLog | { error: string }> {
+export async function stickerToLog(
+  tx: ShopTransaction,
+  entry: StickerEntryFields,
+): Promise<StickerToLog | { error: string; onHandAs?: StickerEntryFields["plateClass"] }> {
   const { stickerNumber, plateClass } = entry;
   const found = await findNumber(tx, stickerNumber);
   if (found && found.customerId !== null) return { error: `${stickerNumber} is already in the log, as ${whatAndWhose(found)}.` };
+  // On hand as something else (onHandAs: what), for the NUSR's sale form to
+  // say which box it goes in.
   if (found && found.plateClass !== plateClass) {
-    return { error: `${stickerNumber} is on hand as a ${entryWords(found.plateClass)}: pick ${ENTRY_KIND_LABELS[kindOf(found.plateClass)]}.` };
+    return {
+      error: `${stickerNumber} is on hand as a ${entryWords(found.plateClass)}: pick ${ENTRY_KIND_LABELS[kindOf(found.plateClass)]}.`,
+      onHandAs: found.plateClass,
+    };
   }
   return { ...entry, onHandId: found?.id ?? null };
 }
@@ -350,7 +358,7 @@ export async function logSticker(
   try {
     return await withShop(actor.shop.id, async (tx) => {
       const sticker = await stickerToLog(tx, checked.entry);
-      if ("error" in sticker) return sticker;
+      if ("error" in sticker) return { error: sticker.error };
       const customer = await customerFor(tx, actor, input);
       if (customer === null) return PICK_CUSTOMER;
       if ("error" in customer) return customer;
@@ -366,6 +374,10 @@ export async function logSticker(
 
 // The stickers and plates logged with a NUSR sale, the first first, for
 // the sale's page.
+// A sale's stickers and plates, the first logged first: a sticker and a
+// plate logged together (one save of the sale), the sticker first.
+const saleOrder = [asc(stickerPlateLog.createdAt), sql`${stickerPlateLog.plateClass} asc nulls first`, asc(stickerPlateLog.id)];
+
 export async function stickersForSale(shopId: string, saleId: string): Promise<StickerEntry[]> {
   if (!isUuid(saleId)) return [];
   return withShop(shopId, (tx) =>
@@ -375,7 +387,7 @@ export async function stickersForSale(shopId: string, saleId: string): Promise<S
       .leftJoin(customers, eq(customers.id, stickerPlateLog.customerId))
       .leftJoin(users, eq(users.id, stickerPlateLog.createdByUserId))
       .where(eq(stickerPlateLog.saleId, saleId))
-      .orderBy(asc(stickerPlateLog.createdAt), asc(stickerPlateLog.id)),
+      .orderBy(...saleOrder),
   );
 }
 
@@ -392,7 +404,7 @@ export async function stickersForSales(shopId: string, saleIds: string[]): Promi
       .select({ saleId: stickerPlateLog.saleId, stickerNumber: stickerPlateLog.stickerNumber, plateClass: stickerPlateLog.plateClass })
       .from(stickerPlateLog)
       .where(sql`${stickerPlateLog.saleId} = any(${sql.param(ids)}::uuid[])`)
-      .orderBy(asc(stickerPlateLog.createdAt), asc(stickerPlateLog.id)),
+      .orderBy(...saleOrder),
   );
   const bySale: SaleStickers = {};
   for (const { saleId, ...sticker } of rows) if (saleId) (bySale[saleId] ??= []).push(sticker);

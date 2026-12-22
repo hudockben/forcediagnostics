@@ -38,7 +38,7 @@ import {
 } from "@/lib/nusr-rules";
 import type { CurrentUser } from "@/lib/session";
 import { logStickerIn, searchCustomersForLog, stickerToLog, untieSaleStickers, type StickerToLog } from "@/lib/sticker-log";
-import { STICKER_NEEDS_CUSTOMER, checkSaleSticker, entryLabel, type SaleStickerKey, type StickerEntryFields } from "@/lib/sticker-log-rules";
+import { STICKER_NEEDS_CUSTOMER, checkSaleStickers, entryLabel, entryWords, saleStickerBox, type SaleStickerKey, type StickerEntryFields } from "@/lib/sticker-log-rules";
 import { checkVin, sharedModelName, vinModelCode, vinModelNumberPatterns, vinYears } from "@/lib/vin";
 
 // NUSR, the unit sales log (the NUSR tab). Callers check sales.log first;
@@ -435,8 +435,8 @@ export type SaleInput = Record<keyof SaleFields, unknown> & {
   // A unit the customer trades in: its boxes (see checkTradeIn), all blank
   // for none. It goes on the LOC tab, never into the sale's figures.
   tradeIn?: unknown;
-  // The sticker or plate handed out with the unit: its boxes (see
-  // checkSaleSticker), no number for none. It goes on the Sticker & Plate
+  // The sticker and plate handed out with the unit: their boxes (see
+  // checkSaleStickers), no number for none. They go on the Sticker & Plate
   // log for the sale's customer, tied to the sale.
   sticker?: unknown;
 };
@@ -563,25 +563,41 @@ async function tradeInFor(tx: ShopTransaction, tradeIn: TradeIn | null): Promise
   return problem ? { error: problem, field: "tradeStockNumber" } : null;
 }
 
-// The sticker or plate typed with a sale, checked against the Sticker &
+// The sticker and plate typed with a sale, checked against the Sticker &
 // Plate log before anything's saved (a number someone has already, one on
-// hand as something else); it's logged with the sale, in the same
-// transaction (logSale, updateSale), for the sale's customer on file.
-async function stickerFor(tx: ShopTransaction, sticker: StickerEntryFields | null): Promise<StickerToLog | null | SaleInputProblem> {
-  if (!sticker) return null;
-  const checked = await stickerToLog(tx, sticker);
-  return "error" in checked ? { error: checked.error, field: "stickerNumber" } : checked;
+// hand as something else), each against the box it was typed in; they're
+// logged with the sale, in the same transaction (logSale, updateSale), for
+// the sale's customer on file.
+async function stickersFor(tx: ShopTransaction, stickers: StickerEntryFields[]): Promise<StickerToLog[] | SaleInputProblem> {
+  const checked: StickerToLog[] = [];
+  for (const sticker of stickers) {
+    const found = await stickerToLog(tx, sticker);
+    if (!("error" in found)) {
+      checked.push(found);
+      continue;
+    }
+    const field = saleStickerBox(sticker);
+    if (found.onHandAs === undefined) return { error: found.error, field };
+    const onHand = `${sticker.stickerNumber} is on hand as a ${entryWords(found.onHandAs)}`;
+    if (found.onHandAs === null) return { error: `${onHand}: type it in Sticker #.`, field };
+    if (sticker.plateClass === null) return { error: `${onHand}: type it in Plate #, Class ${found.onHandAs}.`, field };
+    return { error: `${onHand}: pick Class ${found.onHandAs}.`, field: "plateClass" };
+  }
+  return checked;
 }
 
-const stickerNeedsCustomer: SaleInputProblem = { error: STICKER_NEEDS_CUSTOMER, field: "stickerNumber" };
+// A sticker or plate needs someone on file to be logged for.
+const stickerNeedsCustomer = (stickers: StickerEntryFields[]): SaleInputProblem => ({ error: STICKER_NEEDS_CUSTOMER, field: saleStickerBox(stickers[0]) });
 
-// A sticker's number logged by someone else as the sale was saved.
-const stickerTaken = (sticker: StickerEntryFields): SaleInputProblem => ({
-  field: "stickerNumber",
-  error: `${sticker.stickerNumber} is already in the Sticker & Plate log.`,
-});
+// A sticker's or plate's number logged by someone else as the sale was
+// saved: the one the database names, if it does.
+function stickerTaken(error: unknown, stickers: StickerEntryFields[]): SaleInputProblem {
+  const detail = String(((error instanceof DrizzleQueryError ? error.cause : error) as { detail?: string }).detail ?? "");
+  const sticker = stickers.find((entry) => detail.includes(`, ${entry.stickerNumber})`)) ?? stickers[0];
+  return { field: saleStickerBox(sticker), error: `${sticker.stickerNumber} is already in the Sticker & Plate log.` };
+}
 
-const stickerWords = (sticker: StickerEntryFields) => `${entryLabel(sticker.plateClass)} ${sticker.stickerNumber}`;
+const stickerWords = (stickers: StickerEntryFields[]) => stickers.map((sticker) => `${entryLabel(sticker.plateClass)} ${sticker.stickerNumber}`).join(", ");
 
 export type SaleSticker = { id: string; stickerNumber: string; plateClass: StickerEntryFields["plateClass"]; fromStock: boolean };
 
@@ -599,27 +615,27 @@ const saleSummary = (sale: SaleFields) => ({
 // its value. The trade-in is kept apart from the sale (its own row on the
 // LOC, tied to the sale): nothing of it is in the sale's amounts, so the
 // sale's figures, profit and bonuses are what they'd be without it. A
-// sticker or plate typed with it goes on the Sticker & Plate log for the
+// sticker and a plate typed with it go on the Sticker & Plate log for the
 // customer (one on hand handed out), tied to the sale: sales.log's roles
 // all handle customers (repair_orders.intake), whose log it is.
-export async function logSale(actor: CurrentUser, input: SaleInput): Promise<{ id: string; sticker: SaleSticker | null } | SaleInputProblem> {
+export async function logSale(actor: CurrentUser, input: SaleInput): Promise<{ id: string; stickers: SaleSticker[] } | SaleInputProblem> {
   const checked = checkSale(input);
   if ("error" in checked) return checked;
   const sale = checked.sale;
   const trade = checkTradeIn(input.tradeIn as Record<TradeInKey, unknown> | undefined);
   if ("error" in trade) return trade;
-  const typedSticker = checkSaleSticker(input.sticker as Record<SaleStickerKey, unknown> | undefined);
-  if ("error" in typedSticker) return typedSticker;
+  const typed = checkSaleStickers(input.sticker as Record<SaleStickerKey, unknown> | undefined);
+  if ("error" in typed) return typed;
   try {
     return await withShop(actor.shop.id, async (tx) => {
       // Before anything's saved, so a refusal leaves nothing half done.
       const tradeProblem = await tradeInFor(tx, trade.tradeIn);
       if (tradeProblem) return tradeProblem;
-      const sticker = await stickerFor(tx, typedSticker.sticker);
-      if (sticker && "error" in sticker) return sticker;
+      const stickers = await stickersFor(tx, typed.stickers);
+      if ("error" in stickers) return stickers;
       const customer = await customerFor(tx, actor, sale, input);
       if ("error" in customer) return customer;
-      if (sticker && !customer.id) return stickerNeedsCustomer;
+      if (stickers.length > 0 && !customer.id) return stickerNeedsCustomer(stickers);
       const [row] = await tx
         .insert(unitSales)
         .values({ ...toColumns(sale), customerId: customer.id, shopId: actor.shop.id, createdByUserId: actor.id })
@@ -629,22 +645,25 @@ export async function logSale(actor: CurrentUser, input: SaleInput): Promise<{ i
         await addBoughtVehicle(tx, actor, customer.id, sale);
         if (trade.tradeIn) await addTradedVehicle(tx, actor, customer.id, sale.soldOn, trade.tradeIn);
       }
-      const logged = sticker && customer.id ? await logStickerIn(tx, actor, sticker, customer.id, row.id) : null;
+      const logged: SaleSticker[] = [];
+      if (customer.id) {
+        for (const sticker of stickers) {
+          const { id, fromStock } = await logStickerIn(tx, actor, sticker, customer.id, row.id);
+          logged.push({ id, stickerNumber: sticker.stickerNumber, plateClass: sticker.plateClass, fromStock });
+        }
+      }
       await audit(tx, actor, "unit_sale.logged", row.id, {
         ...saleSummary(sale),
         salesPrice: sale.salesPrice,
         customerId: customer.id,
         ...(tradedIn && trade.tradeIn ? { tradeIn: tradedIn.label, tradeInStockNumber: trade.tradeIn.stockNumber } : {}),
-        ...(sticker ? { sticker: stickerWords(sticker) } : {}),
+        ...(stickers.length > 0 ? { sticker: stickerWords(stickers) } : {}),
       });
-      return {
-        id: row.id,
-        sticker: sticker && logged ? { id: logged.id, stickerNumber: sticker.stickerNumber, plateClass: sticker.plateClass, fromStock: logged.fromStock } : null,
-      };
+      return { id: row.id, stickers: logged };
     });
   } catch (error) {
     if (trade.tradeIn && violatedKey(error) === "loc_units_shop_stock") return tradeStockTaken(trade.tradeIn);
-    if (typedSticker.sticker && violatedKey(error) === "sticker_plate_log_shop_sticker") return stickerTaken(typedSticker.sticker);
+    if (typed.stickers.length > 0 && violatedKey(error) === "sticker_plate_log_shop_sticker") return stickerTaken(error, typed.stickers);
     if (isUniqueViolation(error)) return alreadyLogged(sale);
     throw error;
   }
@@ -677,7 +696,7 @@ function changesOf(before: SaleFields, after: SaleFields) {
 // yet) goes on the LOC as logSale puts one there, the sale's figures
 // untouched by it, and a sticker or plate typed with it (one forgotten when
 // the sale was logged, say) goes on the Sticker & Plate log as logSale
-// puts one there.
+// puts them there.
 export async function updateSale(actor: CurrentUser, id: string, input: SaleInput): Promise<{ ok: true } | SaleInputProblem> {
   if (!isUuid(id)) return NOT_HERE;
   const checked = checkSale(input);
@@ -685,29 +704,29 @@ export async function updateSale(actor: CurrentUser, id: string, input: SaleInpu
   const sale = checked.sale;
   const trade = checkTradeIn(input.tradeIn as Record<TradeInKey, unknown> | undefined);
   if ("error" in trade) return trade;
-  const typedSticker = checkSaleSticker(input.sticker as Record<SaleStickerKey, unknown> | undefined);
-  if ("error" in typedSticker) return typedSticker;
+  const typed = checkSaleStickers(input.sticker as Record<SaleStickerKey, unknown> | undefined);
+  if ("error" in typed) return typed;
   try {
     return await withShop(actor.shop.id, async (tx) => {
       const [before] = await tx.select(saleColumns).from(unitSales).leftJoin(users, eq(users.id, unitSales.createdByUserId)).where(eq(unitSales.id, id)).for("update", { of: unitSales });
       if (!before) return NOT_HERE;
       const tradeProblem = await tradeInFor(tx, trade.tradeIn);
       if (tradeProblem) return tradeProblem;
-      const sticker = await stickerFor(tx, typedSticker.sticker);
-      if (sticker && "error" in sticker) return sticker;
+      const stickers = await stickersFor(tx, typed.stickers);
+      if ("error" in stickers) return stickers;
       const customer = await customerFor(tx, actor, sale, input);
       if ("error" in customer) return customer;
-      if (sticker && !customer.id) return stickerNeedsCustomer;
+      if (stickers.length > 0 && !customer.id) return stickerNeedsCustomer(stickers);
       const { fields, changes } = changesOf(before as SaleFields, sale);
       const relinked = before.customerId !== customer.id;
-      if (fields.length === 0 && !relinked && !trade.tradeIn && !sticker) return { ok: true as const };
+      if (fields.length === 0 && !relinked && !trade.tradeIn && stickers.length === 0) return { ok: true as const };
       if (fields.length > 0 || relinked) await tx.update(unitSales).set({ ...toColumns(sale), customerId: customer.id }).where(eq(unitSales.id, id));
       if (trade.tradeIn) await addTradeIn(tx, actor, { id, soldOn: sale.soldOn, label: `${unitLabel(sale)} to ${sale.customerName}` }, trade.tradeIn);
       if (customer.id && wanted(input.addVehicle)) {
         await addBoughtVehicle(tx, actor, customer.id, sale);
         if (trade.tradeIn) await addTradedVehicle(tx, actor, customer.id, sale.soldOn, trade.tradeIn);
       }
-      if (sticker && customer.id) await logStickerIn(tx, actor, sticker, customer.id, id);
+      if (customer.id) for (const sticker of stickers) await logStickerIn(tx, actor, sticker, customer.id, id);
       if (fields.length > 0 || relinked) {
         await audit(tx, actor, "unit_sale.updated", id, {
           ...saleSummary(sale),
@@ -720,7 +739,7 @@ export async function updateSale(actor: CurrentUser, id: string, input: SaleInpu
     });
   } catch (error) {
     if (trade.tradeIn && violatedKey(error) === "loc_units_shop_stock") return tradeStockTaken(trade.tradeIn);
-    if (typedSticker.sticker && violatedKey(error) === "sticker_plate_log_shop_sticker") return stickerTaken(typedSticker.sticker);
+    if (typed.stickers.length > 0 && violatedKey(error) === "sticker_plate_log_shop_sticker") return stickerTaken(error, typed.stickers);
     if (isUniqueViolation(error)) return alreadyLogged(sale);
     throw error;
   }

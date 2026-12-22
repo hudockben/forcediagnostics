@@ -48,15 +48,18 @@ import {
 } from "@/lib/nusr-rules";
 import type { CustomerChoice } from "@/lib/sticker-log";
 import {
-  ENTRY_KINDS,
-  ENTRY_KIND_LABELS,
   MAX_STICKER_LENGTH,
-  PICK_STICKER_KIND,
+  PICK_PLATE_CLASS,
+  PLATE_CLASSES,
+  SALE_STICKER_KEYS,
   SALE_STICKER_LABELS,
   STICKER_NEEDS_CUSTOMER,
-  checkSaleSticker,
+  checkSaleStickers,
+  entryLabel,
   normalizeSticker,
+  saleStickerBox,
   type EntryKind,
+  type PlateClass,
   type SaleStickerKey,
 } from "@/lib/sticker-log-rules";
 import { useFormAction } from "@/lib/use-form-action";
@@ -429,7 +432,7 @@ function CustomerSearch({ onPick, inputRef }: { onPick: (choice: BuyerChoice) =>
 
 // --- The sale ----------------------------------------------------------------------------
 
-// What's wrong in each box (the sale's, its trade-in's or its sticker's), as
+// What's wrong in each box (the sale's, its trade-in's, its sticker's or its plate's), as
 // the form reads it or as the server said: shown under the box, and tied
 // to it for screen readers.
 type BoxKey = keyof SaleValues | TradeInKey | SaleStickerKey;
@@ -703,19 +706,26 @@ function TradeInSection({
   );
 }
 
-// --- The sticker or plate --------------------------------------------------------------
+// --- The sticker and the plate --------------------------------------------------------
 
 type StickerValues = Record<SaleStickerKey, string>;
-const blankSticker = (): StickerValues => ({ stickerNumber: "", stickerKind: "" });
+const blankSticker = (): StickerValues => ({ stickerNumber: "", plateNumber: "", plateClass: "" });
 
-export type SaleFormSticker = { id: string; label: string; stickerNumber: string };
+export type SaleFormSticker = { id: string; plateClass: PlateClass | null; stickerNumber: string };
 
-// The sticker or plate handed out with the unit. When the sale's saved it
+const STICKER_BOXES = {
+  sticker: { numberKey: "stickerNumber", kinds: ["sticker"] },
+  plate: { numberKey: "plateNumber", kinds: ["1", "2"] },
+} as const satisfies Record<string, { numberKey: SaleStickerKey; kinds: readonly EntryKind[] }>;
+
+// The sticker or the plate handed out with the unit (often both: each has a
+// box of its own, a plate's with its class). When the sale's saved each
 // goes on the Sticker & Plate log for the customer, tied to the sale (one
-// on hand is handed out). The next of each kind on hand is offered, its
-// number and kind at a tap. A sale being corrected lists the ones logged
-// with it, and can take one (forgotten when it was logged, say).
+// on hand is handed out). The next on hand is offered (under Plate #, the
+// next of each class), number and class at a tap. A sale being corrected lists the ones of the box's kind
+// logged with it, and can take one (forgotten when it was logged, say).
 function StickerField({
+  box,
   values,
   set,
   nextOnHand,
@@ -723,6 +733,7 @@ function StickerField({
   customerName,
   onFile,
 }: {
+  box: keyof typeof STICKER_BOXES;
   values: StickerValues;
   set: (name: SaleStickerKey, value: string) => void;
   nextOnHand: Partial<Record<EntryKind, string>>;
@@ -731,66 +742,76 @@ function StickerField({
   customerName: string;
   onFile: boolean;
 }) {
+  const { numberKey, kinds } = STICKER_BOXES[box];
   const problems = useContext(ProblemsContext);
-  const problem = problems.stickerNumber ?? problems.stickerKind;
-  const typed = normalizeSticker(values.stickerNumber) !== "";
-  // Offered while the sale has none yet: one typed is still logged.
+  const problem = problems[numberKey] ?? (box === "plate" ? problems.plateClass : undefined);
+  const typed = normalizeSticker(values[numberKey]) !== "";
+  const withSale = logged.filter((entry) => (entry.plateClass === null) === (box === "sticker"));
+  // Offered while the sale has none of the kind yet: one typed is still logged.
   const offers =
-    logged.length > 0
+    withSale.length > 0
       ? []
-      : ENTRY_KINDS.flatMap((kind) => {
+      : kinds.flatMap((kind) => {
           const number = nextOnHand[kind];
           return number ? [{ kind, number }] : [];
         });
-  const hintId = "sale-stickerNumber-hint";
+  const id = `sale-${numberKey}`;
+  const hintId = `${id}-hint`;
+  const number = (
+    <input
+      id={id}
+      name={numberKey}
+      value={values[numberKey]}
+      onChange={(event) => set(numberKey, event.target.value)}
+      maxLength={MAX_STICKER_LENGTH + 4}
+      autoComplete="off"
+      autoCapitalize="characters"
+      spellCheck={false}
+      className={`${inputBaseClass} font-mono tracking-wide uppercase`}
+      aria-describedby={hintId}
+      aria-invalid={problems[numberKey] ? true : undefined}
+      {...(box === "sticker" ? { "data-nusr-sticker": "" } : { "data-nusr-plate": "" })}
+    />
+  );
   return (
     <div>
-      <label htmlFor="sale-stickerNumber" className={labelClass}>
-        {SALE_STICKER_LABELS.stickerNumber}
+      <label htmlFor={id} className={labelClass}>
+        {SALE_STICKER_LABELS[numberKey]}
       </label>
-      <div className="mt-1.5 grid grid-cols-[minmax(0,1fr)_minmax(0,9.5rem)] gap-2">
-        <input
-          id="sale-stickerNumber"
-          name="stickerNumber"
-          value={values.stickerNumber}
-          onChange={(event) => set("stickerNumber", event.target.value)}
-          maxLength={MAX_STICKER_LENGTH + 4}
-          autoComplete="off"
-          autoCapitalize="characters"
-          spellCheck={false}
-          className={`${inputBaseClass} font-mono tracking-wide uppercase`}
-          aria-describedby={hintId}
-          aria-invalid={problems.stickerNumber ? true : undefined}
-          data-nusr-sticker
-        />
-        <select
-          id="sale-stickerKind"
-          name="stickerKind"
-          value={values.stickerKind}
-          onChange={(event) => set("stickerKind", event.target.value)}
-          aria-label="What the sticker or plate is"
-          aria-describedby={hintId}
-          aria-invalid={problems.stickerKind ? true : undefined}
-          className={`${inputBaseClass} appearance-none text-sm ${values.stickerKind ? "" : "text-ink-muted"}`}
-          data-nusr-sticker-kind
-        >
-          <option value="">{SALE_STICKER_LABELS.stickerKind}</option>
-          {ENTRY_KINDS.map((kind) => (
-            <option key={kind} value={kind}>
-              {ENTRY_KIND_LABELS[kind]}
-            </option>
-          ))}
-        </select>
-      </div>
+      {box === "sticker" ? (
+        <div className="mt-1.5">{number}</div>
+      ) : (
+        <div className="mt-1.5 grid grid-cols-[minmax(0,1fr)_minmax(0,7.5rem)] gap-2">
+          {number}
+          <select
+            id="sale-plateClass"
+            name="plateClass"
+            value={values.plateClass}
+            onChange={(event) => set("plateClass", event.target.value)}
+            aria-label="The plate's class"
+            aria-describedby={hintId}
+            aria-invalid={problems.plateClass ? true : undefined}
+            className={`${inputBaseClass} appearance-none text-sm ${values.plateClass ? "" : "text-ink-muted"}`}
+            data-nusr-plate-class
+          >
+            <option value="">{SALE_STICKER_LABELS.plateClass}</option>
+            {PLATE_CLASSES.map((plateClass) => (
+              <option key={plateClass} value={plateClass}>
+                Class {plateClass}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <div id={hintId} className={hintClass}>
-        {logged.length > 0 && (
-          <p data-nusr-stickers>
+        {withSale.length > 0 && (
+          <p data-nusr-stickers={box}>
             With this sale:{" "}
-            {logged.map((entry, index) => (
+            {withSale.map((entry, index) => (
               <span key={entry.id}>
                 {index > 0 && ", "}
                 <Link href={`/sticker-plate-log/${entry.id}`} className="font-medium text-glow/90 hover:text-glow hover:underline">
-                  {entry.label} <span className="font-mono">{entry.stickerNumber}</span>
+                  {entryLabel(entry.plateClass)} <span className="font-mono">{entry.stickerNumber}</span>
                 </Link>
               </span>
             ))}
@@ -804,20 +825,21 @@ function StickerField({
         ) : typed || offers.length === 0 ? (
           <p>Goes on the Sticker &amp; Plate log for {customerName.trim() || "the customer"}.</p>
         ) : (
-          <p className="flex flex-wrap items-center gap-x-3" data-nusr-next-on-hand>
+          <p className="flex flex-wrap items-center gap-x-3" data-nusr-next-on-hand={box}>
             <span>Next on hand:</span>
             {offers.map(({ kind, number }) => (
               <button
                 key={kind}
                 type="button"
                 onClick={() => {
-                  set("stickerKind", kind);
-                  set("stickerNumber", number);
-                  document.getElementById("sale-stickerNumber")?.focus();
+                  if (kind !== "sticker") set("plateClass", kind);
+                  set(numberKey, number);
+                  document.getElementById(id)?.focus();
                 }}
                 className="-mx-1 inline-flex min-h-11 items-center px-1 font-medium whitespace-nowrap text-glow/90 hover:text-glow hover:underline focus-visible:ring-2 focus-visible:ring-glow/40 focus-visible:outline-none"
               >
-                {ENTRY_KIND_LABELS[kind]}&nbsp;<span className="font-mono">{number}</span>
+                {kind !== "sticker" && <>Class {kind}&nbsp;</>}
+                <span className="font-mono">{number}</span>
               </button>
             ))}
           </p>
@@ -950,12 +972,13 @@ export function SaleForm({
     setTradeDecode(null);
   };
 
-  // The sticker or plate handed out with the unit: a problem the server or
-  // the form found with either box goes as soon as one's changed.
+  // The sticker and the plate handed out with the unit: a problem the
+  // server or the form found with one of their boxes goes as soon as one's
+  // changed.
   const [sticker, setSticker] = useState<StickerValues>(blankSticker);
   const setStickerBox = (name: SaleStickerKey, value: string) => {
     setSticker((old) => ({ ...old, [name]: value }));
-    setServerProblem((old) => (old?.field === "stickerNumber" || old?.field === "stickerKind" ? null : old));
+    setServerProblem((old) => (old && (SALE_STICKER_KEYS as readonly string[]).includes(old.field) ? null : old));
   };
 
   // What came back: after logging one with "Log and start another", say so
@@ -974,8 +997,8 @@ export function SaleForm({
       setAddVehicle(true);
       clearTrade();
       setTheirVehicles([]);
-      // What it is stays, as a run of sales is often all one kind.
-      setSticker((old) => ({ ...blankSticker(), stickerKind: old.stickerKind }));
+      // The plate's class stays, as a run of sales is often all one class.
+      setSticker((old) => ({ ...blankSticker(), plateClass: old.plateClass }));
     }
   }
   useEffect(() => {
@@ -1070,10 +1093,10 @@ export function SaleForm({
   // A trade-in's box that doesn't read shows as it's typed; one still to
   // fill in (its model, its value) only when the sale's sent.
   const tradeProblem = "error" in tradeCheck && !/^Enter /.test(tradeCheck.error) ? { [tradeCheck.field]: tradeCheck.error } : {};
-  // The sticker's number shows as it's typed; what it is, still to pick,
-  // only when the sale's sent.
-  const stickerCheck = checkSaleSticker(sticker);
-  const stickerProblem = "error" in stickerCheck && stickerCheck.error !== PICK_STICKER_KIND ? { [stickerCheck.field]: stickerCheck.error } : {};
+  // A sticker's or plate's number shows as it's typed; the plate's class,
+  // still to pick, only when the sale's sent.
+  const stickerCheck = checkSaleStickers(sticker);
+  const stickerProblem = "error" in stickerCheck && stickerCheck.error !== PICK_PLATE_CLASS ? { [stickerCheck.field]: stickerCheck.error } : {};
   const boxProblems: Partial<Record<BoxKey, string>> = {
     ...problems,
     ...("error" in vin ? { vin: vin.error } : {}),
@@ -1133,17 +1156,17 @@ export function SaleForm({
           focusBox(tradeCheck.field);
           return;
         }
-        // A sticker or plate still to say what it is, or with nobody on
-        // file to log it for (the box says so as it's typed).
+        // A plate still to pick the class of, or a sticker or plate with
+        // nobody on file to log it for (the box says so as it's typed).
         if ("error" in stickerCheck) {
           setMessage({ error: stickerCheck.error });
           setServerProblem({ field: stickerCheck.field, error: stickerCheck.error });
           focusBox(stickerCheck.field);
           return;
         }
-        if (stickerCheck.sticker && !onFileOrNew) {
+        if (stickerCheck.stickers.length > 0 && !onFileOrNew) {
           setMessage({ error: STICKER_NEEDS_CUSTOMER });
-          focusBox("stickerNumber");
+          focusBox(saleStickerBox(stickerCheck.stickers[0]));
           return;
         }
         sending.current = true;
@@ -1347,15 +1370,19 @@ export function SaleForm({
             }
           />
           <Field name="unitYear" values={values} set={set} inputMode="numeric" maxLength={4} />
-          <Field name="unitModel" values={values} set={set} list="nusr-models" maxLength={SALE_LIMITS.unitModel} wide />
-          <StickerField
-            values={sticker}
-            set={setStickerBox}
-            nextOnHand={nextOnHand}
-            logged={stickers}
-            customerName={values.customerName}
-            onFile={onFileOrNew}
-          />
+          <Field name="unitModel" values={values} set={set} list="nusr-models" maxLength={SALE_LIMITS.unitModel} />
+          {(["sticker", "plate"] as const).map((box) => (
+            <StickerField
+              key={box}
+              box={box}
+              values={sticker}
+              set={setStickerBox}
+              nextOnHand={nextOnHand}
+              logged={stickers}
+              customerName={values.customerName}
+              onFile={onFileOrNew}
+            />
+          ))}
         </Section>
 
         <Section title="Unit price">
