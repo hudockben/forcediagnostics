@@ -59,11 +59,11 @@ export const parseKindFilter = (value: unknown): EntryKind | null =>
 
 // --- With a NUSR sale -----------------------------------------------------------
 
-// The sticker or plate handed out with a unit sold, typed on the NUSR's
-// sale form (its Unit section): the number, and what it is ("sticker",
-// "1" or "2"). It goes on this log for the sale's customer, tied to the
-// sale (logSale in src/lib/nusr.ts).
-export const SALE_STICKER_LABELS = { stickerNumber: "Sticker or plate #", stickerKind: "What it is" } as const;
+// The sticker and the plate handed out with a unit sold (often both),
+// typed on the NUSR's sale form (its Unit section): a sticker's number, and
+// a plate's number and class. Each goes on this log for the sale's
+// customer, tied to the sale (logSale in src/lib/nusr.ts).
+export const SALE_STICKER_LABELS = { stickerNumber: "Sticker #", plateNumber: "Plate #", plateClass: "Class" } as const;
 export type SaleStickerKey = keyof typeof SALE_STICKER_LABELS;
 export const SALE_STICKER_KEYS = Object.keys(SALE_STICKER_LABELS) as SaleStickerKey[];
 
@@ -72,24 +72,67 @@ export const SALE_STICKER_KEYS = Object.keys(SALE_STICKER_LABELS) as SaleSticker
 // them be (src/lib/nusr-import-rules.ts), as they're kept on this log.
 export const NUSR_STICKER_HEADINGS = { numbers: "Sticker / Plate #", kinds: "Sticker / Plate Type" } as const;
 
-export const PICK_STICKER_KIND = "Pick what the sticker or plate is: a sticker, or a Class 1 or Class 2 plate.";
+export const PICK_PLATE_CLASS = "Pick the plate's class: Class 1 or Class 2.";
 // A sticker or plate is logged for a customer on file.
 export const STICKER_NEEDS_CUSTOMER = "A sticker or plate is logged for a customer on file: pick them, or tick Add them to Customers.";
 
-// The sale form's sticker boxes, checked: no number is none (what it is,
-// alone, is kept for the next sale and logs nothing).
-export function checkSaleSticker(
-  input: Partial<Record<SaleStickerKey, unknown>> | null | undefined,
-): { sticker: StickerEntryFields | null } | { error: string; field: SaleStickerKey } {
-  const typed = input ?? {};
-  if (!normalizeSticker(typed.stickerNumber)) return { sticker: null };
-  const number = checkStickerEntry({ stickerNumber: typed.stickerNumber, plateClass: null });
-  if ("error" in number) {
-    return { error: number.error === "That number is too long." ? "That sticker or plate number is too long." : number.error, field: "stickerNumber" };
+// The box a sticker or plate typed with a sale was typed in.
+export const saleStickerBox = (entry: StickerEntryFields): SaleStickerKey => (entry.plateClass === null ? "stickerNumber" : "plateNumber");
+
+// The sale form's sticker and plate boxes, checked: the sticker first,
+// then the plate. A box with no number is none (a plate's class alone is
+// kept for the next sale and logs nothing). The two can't share a number,
+// as no two entries on the log do.
+export function checkSaleStickers(
+  input: Partial<Record<SaleStickerKey | "stickerKind", unknown>> | null | undefined,
+): { stickers: StickerEntryFields[] } | { error: string; field: SaleStickerKey } {
+  let typed = input ?? {};
+  // A form opened before the two were apart sends one number and what it
+  // is ("1" or "2" for a plate's class).
+  if (typed.plateNumber === undefined && (typed.stickerKind === "1" || typed.stickerKind === "2")) {
+    typed = { plateNumber: typed.stickerNumber, plateClass: typed.stickerKind };
   }
-  const kind = parseKindFilter(typed.stickerKind);
-  if (!kind) return { error: PICK_STICKER_KIND, field: "stickerKind" };
-  return { sticker: { stickerNumber: number.entry.stickerNumber, plateClass: classOf(kind) } };
+  const numbers: Partial<Record<"stickerNumber" | "plateNumber", string>> = {};
+  for (const [field, what] of [
+    ["stickerNumber", "sticker"],
+    ["plateNumber", "plate"],
+  ] as const) {
+    if (!normalizeSticker(typed[field])) continue;
+    const number = checkStickerEntry({ stickerNumber: typed[field], plateClass: null });
+    if ("error" in number) {
+      const error = number.error === "That number is too long." ? `That ${what} number is too long.` : number.error.replace("sticker or plate", what);
+      return { error, field };
+    }
+    numbers[field] = number.entry.stickerNumber;
+  }
+  const { stickerNumber, plateNumber } = numbers;
+  if (stickerNumber && stickerNumber === plateNumber) {
+    return { error: `${stickerNumber} is in both boxes: the sticker and the plate each have a number of their own.`, field: "plateNumber" };
+  }
+  if (plateNumber && !isPlateClass(typed.plateClass)) return { error: PICK_PLATE_CLASS, field: "plateClass" };
+  return {
+    stickers: [
+      ...(stickerNumber ? [{ stickerNumber, plateClass: null }] : []),
+      ...(plateNumber ? [{ stickerNumber: plateNumber, plateClass: Number(typed.plateClass) as PlateClass }] : []),
+    ],
+  };
+}
+
+// What a sale's save logged, in its "Logged." message: "Sticker 90W15 and
+// Class 1 plate 7BP35 are on the Sticker & Plate log, the plate from stock."
+export function saleStickersLogged(logged: (StickerEntryFields & { fromStock: boolean })[]) {
+  if (logged.length === 0) return "";
+  const names = logged.map((entry, index) => `${index === 0 ? entryLabel(entry.plateClass) : entryWords(entry.plateClass)} ${entry.stickerNumber}`);
+  const stock = logged.filter((entry) => entry.fromStock);
+  const from =
+    stock.length === 0
+      ? ""
+      : logged.length === 1
+        ? ", from stock"
+        : stock.length === logged.length
+          ? ", both from stock"
+          : `, the ${stock[0].plateClass === null ? "sticker" : "plate"} from stock`;
+  return `${names.join(" and ")} ${logged.length === 1 ? "is" : "are"} on the Sticker & Plate log${from}.`;
 }
 
 export type StickerLogRow = {

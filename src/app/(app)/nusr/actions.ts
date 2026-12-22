@@ -20,7 +20,7 @@ import {
 import { TRADE_IN_KEYS } from "@/lib/loc-rules";
 import { SALE_LABELS, logSearch, shopYear, type SaleFields } from "@/lib/nusr-rules";
 import { requireCapability } from "@/lib/session";
-import { SALE_STICKER_KEYS, entryLabel } from "@/lib/sticker-log-rules";
+import { SALE_STICKER_KEYS, saleStickersLogged } from "@/lib/sticker-log-rules";
 
 // NUSR's actions. Every action re-checks the permission: server actions can
 // be called directly, not just from these pages. Unexpected failures (a
@@ -55,8 +55,11 @@ function saleInput(form: FormData): SaleInput {
     addVehicle: field(form, "addVehicle"),
     // The trade-in's boxes, apart from the sale's: it goes on the LOC.
     tradeIn: Object.fromEntries(TRADE_IN_KEYS.map((key) => [key, field(form, key)])),
-    // The sticker or plate's: it goes on the Sticker & Plate log.
-    sticker: Object.fromEntries(SALE_STICKER_KEYS.map((key) => [key, field(form, key)])),
+    // The sticker's and the plate's: they go on the Sticker & Plate log. A
+    // page opened before the two were apart sends one number and what it is.
+    sticker: form.has("plateNumber")
+      ? Object.fromEntries(SALE_STICKER_KEYS.map((key) => [key, field(form, key)]))
+      : { stickerNumber: field(form, "stickerNumber"), stickerKind: field(form, "stickerKind") },
   };
 }
 
@@ -80,10 +83,8 @@ export async function saveSaleAction(_previous: SaleFormState, form: FormData): 
       if (field(form, "next") === "another") {
         // The refresh brings the next sticker and plate on hand up to date.
         refresh();
-        const sticker = result.sticker
-          ? ` ${entryLabel(result.sticker.plateClass)} ${result.sticker.stickerNumber} is on the Sticker & Plate log${result.sticker.fromStock ? ", from stock" : ""}.`
-          : "";
-        return { success: `Logged.${sticker} Ready for the next one.`, saved: result.id, another: true };
+        const stickers = saleStickersLogged(result.stickers);
+        return { success: `Logged.${stickers ? ` ${stickers}` : ""} Ready for the next one.`, saved: result.id, another: true };
       }
       redirect(`/nusr?logged=${result.id}`);
     },

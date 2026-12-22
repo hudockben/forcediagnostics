@@ -136,7 +136,7 @@ before(async () => {
     comsNumber: "C-1001",
     // Its plate, on the Sticker & Plate log for Dana, added to Customers.
     addCustomer: "on",
-    sticker: { stickerNumber: "c1-7001", stickerKind: "1" },
+    sticker: { plateNumber: "c1-7001", plateClass: "1" },
   });
   await log(manager, { soldOn: "2026-10-30", customerName: "Walt Brennigan", unitModel: "6.5 x 14 Trailer", unitType: "trailer", category: "Trailer", salesPrice: "1899", dealerCost: "1400" });
   await log(manager, { soldOn: "2026-02-01", customerName: "Rhett Carver", unitModel: "Spmn 570 EPS", condition: "used", unitType: "trade", salesPrice: "6000", dealerCost: "4500" });
@@ -147,7 +147,7 @@ before(async () => {
     salesPrice: "5000",
     dealerCost: "4000",
     addCustomer: "on",
-    sticker: { stickerNumber: "S-5550", stickerKind: "sticker" },
+    sticker: { stickerNumber: "S-5550" },
   });
 });
 

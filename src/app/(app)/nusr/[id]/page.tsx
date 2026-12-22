@@ -11,7 +11,7 @@ import { getSale, saleSuggestions } from "@/lib/nusr";
 import { DEFAULT_BONUS_RATE_BP, DEFAULT_HOLDBACK_RATE_BP, formatDay, logSearch, saleValues, shopToday, shopYear, unitLabel } from "@/lib/nusr-rules";
 import { requireCapability } from "@/lib/session";
 import { getCustomerChoice, getStickerStock, stickersForSale } from "@/lib/sticker-log";
-import { entryLabel, nextOfEachKind } from "@/lib/sticker-log-rules";
+import { nextOfEachKind } from "@/lib/sticker-log-rules";
 
 import { RemoveSaleForm, SaleForm, SavedNotice, WidePage } from "../forms";
 
@@ -86,7 +86,7 @@ async function SaleScreen({ params, searchParams }: { params: PageProps<"/nusr/[
         sale={{ id: sale.id, values: saleValues(sale), customer }}
         back={back}
         tradeIns={tradeIns.map((unit) => ({ id: unit.id, label: locUnitLabel(unit), stockNumber: unit.stockNumber, cost: unit.cost }))}
-        stickers={stickers.map((entry) => ({ id: entry.id, label: entryLabel(entry.plateClass), stickerNumber: entry.stickerNumber }))}
+        stickers={stickers.map(({ id, plateClass, stickerNumber }) => ({ id, plateClass, stickerNumber }))}
         nextOnHand={nextOfEachKind(stock)}
         defaults={{ soldOn: shopToday(), holdbackRateBp: DEFAULT_HOLDBACK_RATE_BP, bonusRateBp: DEFAULT_BONUS_RATE_BP }}
         suggestions={{
